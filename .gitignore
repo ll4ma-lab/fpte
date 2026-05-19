@@ -12,9 +12,13 @@ dist/
 
 # Compiled Python bytecode
 *.py[cod]
+__pycache__/
+.pytest_cache/
+*.egg-info/
 
 # Log files
 *.log
+web_vis/latest_*.npz
 
 # Package files
 *.jar
@@ -47,4 +51,3 @@ Thumbs.db
 *.flv
 *.mov
 *.wmv
-
