@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fpte"
+version = "0.1.0"
+description = "Standalone grasp visualization and planning workspace."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "pytest",
+    "pyyaml",
+    "roma",
+    "scipy",
+    "torch",
+    "trimesh",
+    "viser",
+    "yourdfpy>=0.0.53",
+]
+
+[tool.setuptools]
+include-package-data = true
+py-modules = ["fpte_paths", "my_config", "my_utils"]
+
+[tool.setuptools.packages.find]
+include = [
+    "data_collection",
+    "evaluator",
+    "ffhnet",
+    "grasp_pipeline",
+    "grasp_pose_predictor",
+    "motion_planners",
+    "perception",
+    "web_vis",
+]
+
+[tool.setuptools.package-data]
+ffhnet = ["my_basis.npy"]
+
+[tool.pytest.ini_options]
+testpaths = ["web_vis/tests"]

@@ -1,0 +1,1461 @@
+<?xml version="1.0" ?>
+<robot name="lbr4" version="1.0">
+  <material name="Green">
+    <color rgba="0.0 0.8 0.0 1.0"/>
+  </material>
+  <material name="LBR4_Grey">
+    <color rgba="0.7 0.7 0.7 1.0"/>
+  </material>
+  <material name="DarkGrey">
+    <color rgba="0.3 0.3 0.3 1.0"/>
+  </material>
+  <material name="Grey2">
+    <color rgba="0.9 0.9 0.9 1.0"/>
+  </material>
+  <material name="Red">
+    <color rgba="0.8 0.5 0.5 1.0"/>
+  </material>
+  <material name="LBR4_White">
+    <color rgba="1.0 1.0 1.0 1.0"/>
+  </material>
+  <material name="LBR4_Black">
+    <color rgba="0.2 0.2 0.2 1.0"/>
+  </material>
+  <material name="Orange">
+    <color rgba="1.0 0.423529411765 0.196078431373 1.0"/>
+  </material>
+  <link name="world"/>
+  <joint name="world_to_lbr4_base_link" type="fixed">
+    <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14"/>
+    <parent link="world"/>
+    <child link="lbr4_base_link"/>
+  </joint>
+  <link name="lbr4_base_link">
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+	      <mesh filename="ll4ma_robots_description/meshes/lbr4/base.stl"/>
+      </geometry>
+      <material name="LBR4_Grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/base.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="lbr4_base_to_0_link" type="fixed">
+    <origin xyz="0.0015 -0.0015 0.019" rpy="0.0 0.0 0.0"/>
+    <parent link="lbr4_base_link"/>
+    <child link="lbr4_0_link"/>
+  </joint>
+  <link name="lbr4_0_link">
+    <inertial>
+      <origin xyz="0.009978770682053523 -0.00048169854600738104 -0.25485509312792326" rpy="0.503323678478 -0.189146421623 0.277526064738"/>
+      <mass value="1.5"/>
+      <inertia ixx="0.00805112828804" ixy="0.0" ixz="0.0" iyy="0.00845152236845" iyz="0.0" izz="0.00863585824764"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/link0.stl"/>
+      </geometry>
+      <material name="Orange"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/collision/link0.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="lbr4_0_link_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.05"/>
+	  <parent link="lbr4_0_link"/> 
+	  <child link="lbr4_0_link_sphere_0"/>
+  </joint>
+  <link name="lbr4_0_link_sphere_0"/>
+  <joint name="lbr4_j0" type="revolute">
+    <origin xyz="0.0 0.0 0.103" rpy="0.0 0.0 0.0"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="lbr4_0_link"/>
+    <child link="lbr4_1_link"/>
+    <limit effort="176.0" lower="-2.879" upper="2.879" velocity="1.91"/>
+    <dynamics damping="0.0"/>
+  </joint>
+  <link name="lbr4_1_link">
+    <inertial>
+      <origin xyz="2.1826998880744087e-05 -0.021623840412335664 -0.07915171924289198" rpy="0.239538165056 0.00537995201801 0.0492155584082"/>
+      <mass value="1.5"/>
+      <inertia ixx="0.0129545076394" ixy="0.0" ixz="0.0" iyy="0.0128178432409" iyz="0.0" izz="0.00442072765916"/>
+    </inertial>
+    <visual>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/link1.stl"/>
+      </geometry>
+      <material name="Orange"/>
+    </visual>
+    <collision>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/collision/link1.stl"/>
+      </geometry>
+    </collision>
+    </link>
+  <joint name="lbr4_1_link_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.08"/>
+	  <parent link="lbr4_1_link"/> 
+	  <child link="lbr4_1_link_sphere_0"/>
+  </joint>
+  <joint name="lbr4_1_link_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 -0.05 0.1"/>
+	  <parent link="lbr4_1_link"/> 
+	  <child link="lbr4_1_link_sphere_1"/>
+  </joint>
+  <joint name="lbr4_1_link_joint_sphere_2" type="fixed">
+	  <origin xyz="0.0 -0.05 0.18"/>
+	  <parent link="lbr4_1_link"/> 
+	  <child link="lbr4_1_link_sphere_2"/>
+  </joint>
+
+  <link name="lbr4_1_link_sphere_0"/>
+  <link name="lbr4_1_link_sphere_1"/>
+  <link name="lbr4_1_link_sphere_2"/>
+
+  <joint name="lbr4_j1" type="revolute">
+    <origin xyz="0.0 -0.002 0.208" rpy="0.0 0.0 0.0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <parent link="lbr4_1_link"/>
+    <child link="lbr4_2_link"/>
+    <limit effort="176.0" lower="-2.007" upper="2.007" velocity="1.91"/>
+    <dynamics damping="0.0"/>
+  </joint>
+  <link name="lbr4_2_link">
+    <inertial>
+      <origin xyz="-0.0010097053542516513 0.02847846464833293 0.08203362793600945" rpy="0.252444092172 -0.0167820344187 0.0575928285281"/>
+      <mass value="1.5"/>
+      <inertia ixx="0.0132950018592" ixy="0.0" ixz="0.0" iyy="0.0131003199685" iyz="0.0" izz="0.0044657387969"/>
+    </inertial>
+    <visual>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/link2.stl"/>
+      </geometry>
+      <material name="Orange"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/collision/link2.stl"/>
+      </geometry>
+    </collision>
+    </link>
+  <joint name="lbr4_2_link_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 -0.01 0.0"/>
+	  <parent link="lbr4_2_link"/> 
+	  <child link="lbr4_2_link_sphere_0"/>
+  </joint>
+  <joint name="lbr4_2_link_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 0.04 0.01"/>
+	  <parent link="lbr4_2_link"/> 
+	  <child link="lbr4_2_link_sphere_1"/>
+  </joint>
+  <joint name="lbr4_2_link_joint_sphere_2" type="fixed">
+	  <origin xyz="0.0 0.02 0.1"/>
+	  <parent link="lbr4_2_link"/> 
+	  <child link="lbr4_2_link_sphere_2"/>
+  </joint>
+  <joint name="lbr4_2_link_joint_sphere_3" type="fixed">
+	  <origin xyz="0.0 0.01 0.18"/>
+	  <parent link="lbr4_2_link"/> 
+	  <child link="lbr4_2_link_sphere_3"/>
+  </joint>
+
+  <link name="lbr4_2_link_sphere_0"/>
+  <link name="lbr4_2_link_sphere_1"/>
+  <link name="lbr4_2_link_sphere_2"/>
+  <link name="lbr4_2_link_sphere_3"/>
+
+  <joint name="lbr4_j2" type="revolute">
+    <origin xyz="0.0 0.0 0.1915" rpy="0.0 0.0 0.0"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="lbr4_2_link"/>
+    <child link="lbr4_3_link"/>
+    <limit effort="100.0" lower="-2.879" upper="2.879" velocity="2.234"/>
+    <dynamics damping="0.0"/>
+  </joint>
+  <link name="lbr4_3_link">
+    <inertial>
+      <origin xyz="-0.0006851247258439244 0.022787627643261723 -0.07880647545430024" rpy="-0.211279484805 -0.0186487662306 -0.00721347462905"/>
+      <mass value="1.5"/>
+      <inertia ixx="0.0127763513867" ixy="0.0" ixz="0.0" iyy="0.0128011372133" iyz="0.0" izz="0.0043627376553"/>
+    </inertial>
+    <visual>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/link3.stl"/>
+      </geometry>
+      <material name="Orange"/>
+    </visual>
+    <collision>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/collision/link3.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="lbr4_3_link_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.08"/>
+	  <parent link="lbr4_3_link"/> 
+	  <child link="lbr4_3_link_sphere_0"/>
+  </joint>
+  <joint name="lbr4_3_link_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 0.04 0.16"/>
+	  <parent link="lbr4_3_link"/> 
+	  <child link="lbr4_3_link_sphere_1"/>
+  </joint>
+  <joint name="lbr4_3_link_joint_sphere_2" type="fixed">
+	  <origin xyz="0.0 0.05 0.2"/>
+	  <parent link="lbr4_3_link"/> 
+	  <child link="lbr4_3_link_sphere_2"/>
+  </joint>
+
+  <link name="lbr4_3_link_sphere_0"/>
+  <link name="lbr4_3_link_sphere_1"/>
+  <link name="lbr4_3_link_sphere_2"/>
+
+  <joint name="lbr4_j3" type="revolute">
+    <origin xyz="0.0 0.002 0.2085" rpy="0.0 0.0 0.0"/>
+    <axis xyz="0.0 -1.0 0.0"/>
+    <parent link="lbr4_3_link"/>
+    <child link="lbr4_4_link"/>
+    <limit effort="100.0" lower="-2.007" upper="2.007" velocity="2.234"/>
+    <dynamics damping="0.0"/>
+  </joint>
+  <link name="lbr4_4_link">
+    <inertial>
+      <origin xyz="-0.00025120620404353643 0.027040543208881447 0.0825998702666356" rpy="0.259090664398 -0.00225330262131 0.0469419954367"/>
+      <mass value="1.5"/>
+      <inertia ixx="0.0132276730313" ixy="0.0" ixz="0.0" iyy="0.0130734228464" iyz="0.0" izz="0.00439977729281"/>
+    </inertial>
+    <visual>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/link4.stl"/>
+      </geometry>
+      <material name="Orange"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/collision/link4.stl"/>
+      </geometry>
+    </collision>
+ </link>
+  <joint name="lbr4_4_link_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.0"/>
+	  <parent link="lbr4_4_link"/> 
+	  <child link="lbr4_4_link_sphere_0"/>
+  </joint>
+  <joint name="lbr4_4_link_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 -0.04 0.0"/>
+	  <parent link="lbr4_4_link"/> 
+	  <child link="lbr4_4_link_sphere_1"/>
+  </joint>
+  <joint name="lbr4_4_link_joint_sphere_2" type="fixed">
+	  <origin xyz="0.0 -0.04 0.05"/>
+	  <parent link="lbr4_4_link"/> 
+	  <child link="lbr4_4_link_sphere_2"/>
+  </joint>
+  <joint name="lbr4_4_link_joint_sphere_3" type="fixed">
+	  <origin xyz="0.0 -0.04 0.11"/>
+	  <parent link="lbr4_4_link"/> 
+	  <child link="lbr4_4_link_sphere_3"/>
+  </joint>
+  <joint name="lbr4_4_link_joint_sphere_4" type="fixed">
+	  <origin xyz="0.0 -0.02 0.15"/>
+	  <parent link="lbr4_4_link"/> 
+	  <child link="lbr4_4_link_sphere_4"/>
+  </joint>
+
+  <link name="lbr4_4_link_sphere_0"/>
+  <link name="lbr4_4_link_sphere_1"/>
+  <link name="lbr4_4_link_sphere_2"/>
+  <link name="lbr4_4_link_sphere_3"/>
+  <link name="lbr4_4_link_sphere_4"/>
+
+  <joint name="lbr4_j4" type="revolute">
+    <origin xyz="0.0 0.0 0.1915" rpy="0.0 0.0 0.0"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="lbr4_4_link"/>
+    <child link="lbr4_5_link"/>
+    <limit effort="100.0" lower="-2.879" upper="2.879" velocity="3.56"/>
+    <dynamics damping="0.0"/>
+  </joint>
+  <link name="lbr4_5_link">
+    <inertial>
+      <origin xyz="-7.295166034399598e-05 0.034300558520003806 -0.08283644941941959" rpy="-0.399346437469 -0.0238815557936 0.011018430381"/>
+      <mass value="1.5"/>
+      <inertia ixx="0.0124407882151" ixy="0.0" ixz="0.0" iyy="0.0124710412724" iyz="0.0" izz="0.00438005667842"/>
+    </inertial>
+    <visual>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/link5.stl"/>
+      </geometry>
+      <material name="Orange"/>
+    </visual>
+    <collision>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/collision/link5.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="lbr4_5_link_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.02"/>
+	  <parent link="lbr4_5_link"/> 
+	  <child link="lbr4_5_link_sphere_0"/>
+  </joint>
+  <joint name="lbr4_5_link_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 -0.02 0.07"/>
+	  <parent link="lbr4_5_link"/> 
+	  <child link="lbr4_5_link_sphere_1"/>
+  </joint>
+  <joint name="lbr4_5_link_joint_sphere_2" type="fixed">
+	  <origin xyz="0.0 -0.04 0.13"/>
+	  <parent link="lbr4_5_link"/> 
+	  <child link="lbr4_5_link_sphere_2"/>
+  </joint>
+
+  <link name="lbr4_5_link_sphere_0"/>
+  <link name="lbr4_5_link_sphere_1"/>
+  <link name="lbr4_5_link_sphere_2"/>
+  <joint name="lbr4_j5" type="revolute">
+    <origin xyz="0.0 0.0 0.199" rpy="0.0 0.0 0.0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <parent link="lbr4_5_link"/>
+    <child link="lbr4_6_link"/>
+    <limit effort="38.0" lower="-2.007" upper="2.007" velocity="3.211"/>
+    <dynamics damping="0.0"/>
+  </joint>
+  <link name="lbr4_6_link">
+    <inertial>
+      <origin xyz="0.0033265785100209406 -0.0002506063977110947 0.0006250581115164501" rpy="0.0273247151986 -0.416007068876 -0.06463859276"/>
+      <mass value="0.75"/>
+      <inertia ixx="0.00284169077177" ixy="0.0" ixz="0.0" iyy="0.00298256896714" iyz="0.0" izz="0.00296892557443"/>
+    </inertial>
+    <visual>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/link6.stl"/>
+      </geometry>
+      <material name="LBR4_Grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/collision/link6.stl"/>
+      </geometry>
+    </collision>
+    </link>
+  <joint name="lbr4_6_link_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.01 0.0"/>
+	  <parent link="lbr4_6_link"/> 
+	  <child link="lbr4_6_link_sphere_0"/>
+  </joint>
+  <joint name="lbr4_6_link_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 -0.03 0.0"/>
+	  <parent link="lbr4_6_link"/> 
+	  <child link="lbr4_6_link_sphere_1"/>
+  </joint>
+  <joint name="lbr4_6_link_joint_sphere_2" type="fixed">
+	  <origin xyz="0.0 0.0 0.075"/>
+	  <parent link="lbr4_6_link"/> 
+	  <child link="lbr4_6_link_sphere_2"/>
+  </joint>
+  <joint name="lbr4_6_link_joint_sphere_3" type="fixed">
+	  <origin xyz="0.0 0.0 0.125"/>
+	  <parent link="lbr4_6_link"/> 
+	  <child link="lbr4_6_link_sphere_3"/>
+  </joint>
+
+  <link name="lbr4_6_link_sphere_0"/>
+  <link name="lbr4_6_link_sphere_1"/>
+  <link name="lbr4_6_link_sphere_2"/>
+  <link name="lbr4_6_link_sphere_3"/>
+
+  <joint name="lbr4_j6" type="revolute">
+    <origin xyz="0.0 0.0 0.078" rpy="0.0 0.0 0.0"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="lbr4_6_link"/>
+    <child link="lbr4_7_link"/>
+    <limit effort="38.0" lower="-2.879" upper="2.879" velocity="3.21"/>
+    <dynamics damping="0.0"/>
+  </joint>
+  <link name="lbr4_7_link">
+    <inertial>
+      <origin xyz="-1.0508863000830793e-05 0.0004939146590189607 0.06250782961557785" rpy="-0.00140457256351 -0.0113238487485 -0.621939623896"/>
+      <mass value="0.075"/>
+      <inertia ixx="5.81502716972e-05" ixy="0.0" ixz="0.0" iyy="5.84472283068e-05" iyz="0.0" izz="9.68983240391e-05"/>
+    </inertial>
+    <visual>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/link7.stl"/>
+      </geometry>
+      <material name="LBR4_Black"/>
+    </visual>
+    <collision>
+      <!--origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 3.14159265359"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/lbr4/collision/link7.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="lbr4_j7" type="fixed">
+    <origin xyz="0.0 0.0 0.005" rpy="0.0 0.0 0.0"/>
+    <parent link="lbr4_7_link"/>
+    <child link="optoforce_model_link"/>
+  </joint>
+  <link name="optoforce_model_link">
+    <inertial>
+      <!--origin xyz="0.000272851 -0.000221116 0.016537231" rpy="0.0 0.0 3.14"/-->
+      <origin xyz="0.000272851 -0.000221116 0.016537231" rpy="0.0 0.0 0.0"/>
+      <mass value="0.199"/>
+      <inertia ixx="7.44923333333e-05" ixy="0.0" ixz="0.0" iyy="7.44923333333e-05" iyz="0.0" izz="0.0001083555"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+      <mesh filename="lbr4/optoforce_model_link.stl"/>
+      </geometry>
+      <material name="Grey">
+        <color rgba="0.2 0.2 0.2 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.04"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="optoforce_sensor_link">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="1e-05"/>
+      <inertia ixx="1e-08" ixy="0.0" ixz="0.0" iyy="1e-08" iyz="0.0" izz="1e-08"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <!--origin xyz="0.0 0.0 0.0045" rpy="0.0 0.0 0.0"/-->
+      <geometry>
+	      <mesh filename="lbr4/optoforce_sensor_link.stl"/>
+        <!--cylinder radius="0.03" length="0.001"/-->
+      </geometry>
+      <material name="">
+        <color rgba="1.0 0.0 0.0 0.1"/>
+      </material>
+    </visual>
+    <collision>
+      <!--origin xyz="0.0 0.0 0.0045" rpy="0.0 0.0 0.0"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <cylinder radius="0.03" length="0.001"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="optoforce_sensor_joint" type="fixed">
+    <origin xyz="0.0 0.0 0.0305" rpy="0.0 0.0 0.0"/>
+    <parent link="optoforce_model_link"/>
+    <child link="optoforce_sensor_link"/>
+  </joint>
+  <material name="Black">
+    <color rgba="0.2 0.2 0.2 1.0"/>
+  </material>
+  <material name="AllegroGrey">
+    <color rgba="0.2 0.2 0.2 1.0"/>
+  </material>
+  <material name="White">
+    <color rgba="1.0 1.0 1.0 1.0"/>
+  </material>
+  <link name="allegro_mount">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.191"/>
+      <inertia ixx="0.0001" ixy="0.0" ixz="0.0" iyy="0.0001" iyz="0.0" izz="0.0001"/>
+    </inertial>
+    <visual>
+      <!--origin xyz="-0.0 -0.0425 -0.0425" rpy="0.0 0.0 0.0"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+	      <mesh filename="ll4ma_robots_description/meshes/mounts/allegro_mount.stl"/>
+      </geometry>
+      <material name="AllegroGrey"/>
+    </visual>
+    <collision>
+      <!--origin xyz="-0.0 -0.0425 -0.0425" rpy="0.0 0.0 0.0"/-->
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+	      <mesh filename="ll4ma_robots_description/meshes/mounts/allegro_mount.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <!-- this was set as revolute for some reason? -->
+  <joint name="allegro_mount_joint" type="fixed">
+    <origin xyz="0.108 0.0425 0.044" rpy="0.0 -1.57 3.14"/>
+    <!--origin xyz="0.108 0.0425 0.036" rpy="0.0 1.57 0.0"/-->
+    <parent link="allegro_mount"/>
+    <child link="palm_link"/>
+    <limit effort="0.35" lower="-0.558488888889" upper="0.558488888889" velocity="6.283"/>
+  </joint>
+  <link name="palm_link">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.415"/>
+      <inertia ixx="0.0001" ixy="0.0" ixz="0.0" iyy="0.0001" iyz="0.0" izz="0.0001"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/base_link_biotac.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/base_link_biotac.stl"/>
+      </geometry>
+    </collision>
+    </link>
+  <joint name="palm_link_joint_sphere_0" type="fixed">
+	  <origin xyz="-0.04 0.00 -0.04"/>
+	  <parent link="palm_link"/> 
+	  <child link="palm_link_sphere_0"/>
+  </joint>
+  <link name="palm_link_sphere_0"/>
+
+  <joint name="palm_x_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0.25 0. 0."/>
+    <parent link="palm_link"/>
+    <child link="palm_x"/>
+  </joint>
+  
+  <joint name="palm_x_neg_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="-0.25 0. 0."/>
+    <parent link="palm_link"/>
+    <child link="palm_x_neg"/>
+  </joint>
+  
+  <joint name="palm_y_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. 0.25 0."/>
+    <parent link="palm_link"/>
+    <child link="palm_y"/>
+  </joint>
+  
+  <joint name="palm_y_neg_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. -0.25 0."/>
+    <parent link="palm_link"/>
+    <child link="palm_y_neg"/>
+  </joint>
+  
+  <joint name="palm_z_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. 0. 0.25"/>
+    <parent link="palm_link"/>
+    <child link="palm_z"/>
+  </joint>
+  
+  <joint name="palm_z_neg_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. 0. -0.25"/>
+    <parent link="palm_link"/>
+    <child link="palm_z_neg"/>
+  </joint>
+
+  <link name="palm_x">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+  
+  <link name="palm_x_neg">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+  
+  <link name="palm_y">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+  
+  <link name="palm_y_neg">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+  
+  <link name="palm_z">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+  
+  <link name="palm_z_neg">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <link name="index_link_0">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0119"/>
+      <inertia ixx="1.01666658333e-06" ixy="0.0" ixz="0.0" iyy="6.47677333333e-07" iyz="0.0" izz="1.01666658333e-06"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_0.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_0.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="index_joint_0" type="revolute">
+    <origin xyz="0.0 0.0435 -0.001542" rpy="-0.08726646255 0.0 0.0"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="palm_link"/>
+    <child link="index_link_0"/>
+    <limit effort="15.0" lower="-0.59" upper="0.57" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="index_link_0_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="index_link_0"/> 
+	  <child link="index_link_0_sphere_0"/>
+  </joint>
+  <link name="index_link_0_sphere_0"/>
+
+  <link name="index_link_1">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.065"/>
+      <inertia ixx="7.95654166667e-05" ixy="1.7199e-05" ixz="8.75875e-06" iyy="2.47088833333e-05" iyz="2.413125e-05" izz="7.95654166667e-05"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_1.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_1.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="index_joint_1" type="revolute">
+    <origin xyz="0.0 0.0 0.0164" rpy="0 0 0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <parent link="index_link_0"/>
+    <child link="index_link_1"/>
+    <limit effort="15.0" lower="-0.296" upper="1.71" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="index_link_1_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="index_link_1"/> 
+	  <child link="index_link_1_sphere_0"/>
+  </joint>
+  <link name="index_link_1_sphere_0"/>
+  <joint name="index_link_1_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 0.0 0.02"/>
+	  <parent link="index_link_1"/> 
+	  <child link="index_link_1_sphere_1"/>
+  </joint>
+  <link name="index_link_1_sphere_1"/>
+  <joint name="index_link_1_joint_sphere_2" type="fixed">
+	  <origin xyz="0.0 0.0 0.04"/>
+	  <parent link="index_link_1"/> 
+	  <child link="index_link_1_sphere_2"/>
+  </joint>
+  <link name="index_link_1_sphere_2"/>
+
+  <link name="index_link_2">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0355"/>
+      <inertia ixx="2.63979183333e-05" ixy="6.67968e-06" ixz="4.783625e-06" iyy="1.34948516667e-05" iyz="9.372e-06" izz="2.63979183333e-05"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_2.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_2.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="index_joint_2" type="revolute">
+    <origin xyz="0.0 0.0 0.054" rpy="0 0 0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <parent link="index_link_1"/>
+    <child link="index_link_2"/>
+    <limit effort="15.0" lower="-0.274" upper="1.809" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="index_link_2_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="index_link_2"/> 
+	  <child link="index_link_2_sphere_0"/>
+  </joint>
+  <link name="index_link_2_sphere_0"/>
+  <joint name="index_link_2_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 0.0 0.02"/>
+	  <parent link="index_link_2"/> 
+	  <child link="index_link_2_sphere_1"/>
+  </joint>
+  <link name="index_link_2_sphere_1"/>
+
+  <link name="index_link_3">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0096"/>
+      <inertia ixx="4.701248e-06" ixy="1.255968e-06" ixz="1.2936e-06" iyy="3.649312e-06" iyz="1.7622e-06" izz="4.701248e-06"/>
+    </inertial>
+    <visual>
+      <geometry>
+	      <mesh filename="../iiwa_allegro_description/meshes/biotac/biotac_sensor.stl"/>
+      </geometry>
+      <material name="Green"/>
+    </visual>
+    <collision>
+      <geometry>
+	      <mesh filename="../iiwa_allegro_description/meshes/biotac/biotac_sensor.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="index_joint_3" type="revolute">
+    <origin xyz="0.0 0.0 0.0384" rpy="0 -1.57 -1.57"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="index_link_2"/>
+    <child link="index_link_3"/>
+    <limit effort="15.0" lower="-0.327" upper="1.718" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="index_link_3_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="index_link_3"/> 
+	  <child link="index_link_3_sphere_0"/>
+  </joint>
+  <link name="index_link_3_sphere_0"/>
+  <joint name="index_link_3_joint_sphere_1" type="fixed">
+	  <origin xyz="0.02 0.0 0.000"/>
+	  <parent link="index_link_3"/> 
+	  <child link="index_link_3_sphere_1"/>
+  </joint>
+  <link name="index_link_3_sphere_1"/>
+  <joint name="index_link_3_joint_sphere_2" type="fixed">
+	  <origin xyz="0.03 0.0 0.00"/>
+	  <parent link="index_link_3"/> 
+	  <child link="index_link_3_sphere_2"/>
+  </joint>
+  <link name="index_link_3_sphere_2"/>
+
+
+  <joint name="index_biotac_tip_joint" type="fixed">
+    <origin rpy="0 0 0.436319444444 " xyz="0.055 0.015 0"/>
+    <parent link="index_link_3"/>
+    <child link="index_biotac_tip"/>
+  </joint>
+
+  <link name="index_biotac_tip">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <link name="index_biotac_tip_y_pos">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <joint name="index_biotac_tip_y_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. 0.1 0."/>
+    <parent link="index_biotac_tip"/>
+    <child link="index_biotac_tip_y_pos"/>
+  </joint>
+ 
+  <link name="index_biotac_tip_y_neg">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <joint name="index_biotac_tip_y_neg_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. -0.1 0."/>
+    <parent link="index_biotac_tip"/>
+    <child link="index_biotac_tip_y_neg"/>
+  </joint>
+
+  <link name="middle_link_0">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0119"/>
+      <inertia ixx="1.01666658333e-06" ixy="0.0" ixz="0.0" iyy="6.47677333333e-07" iyz="0.0" izz="1.01666658333e-06"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_0.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_0.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="middle_joint_0" type="revolute">
+    <origin xyz="0.0 0.0 0.0007" rpy="0.0 0.0 0.0"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="palm_link"/>
+    <child link="middle_link_0"/>
+    <limit effort="15.0" lower="-0.59" upper="0.57" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="middle_link_0_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="middle_link_0"/> 
+	  <child link="middle_link_0_sphere_0"/>
+  </joint>
+  <link name="middle_link_0_sphere_0"/>
+  <link name="middle_link_1">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.065"/>
+      <inertia ixx="7.95654166667e-05" ixy="1.7199e-05" ixz="8.75875e-06" iyy="2.47088833333e-05" iyz="2.413125e-05" izz="7.95654166667e-05"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_1.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_1.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="middle_joint_1" type="revolute">
+    <origin xyz="0.0 0.0 0.0164" rpy="0 0 0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <parent link="middle_link_0"/>
+    <child link="middle_link_1"/>
+    <limit effort="15.0" lower="-0.296" upper="1.71" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="middle_link_1_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="middle_link_1"/> 
+	  <child link="middle_link_1_sphere_0"/>
+  </joint>
+  <link name="middle_link_1_sphere_0"/>
+  <joint name="middle_link_1_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 0.0 0.02"/>
+	  <parent link="middle_link_1"/> 
+	  <child link="middle_link_1_sphere_1"/>
+  </joint>
+  <link name="middle_link_1_sphere_1"/>
+  <joint name="middle_link_1_joint_sphere_2" type="fixed">
+	  <origin xyz="0.0 0.0 0.04"/>
+	  <parent link="middle_link_1"/> 
+	  <child link="middle_link_1_sphere_2"/>
+  </joint>
+  <link name="middle_link_1_sphere_2"/>
+
+  <link name="middle_link_2">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0355"/>
+      <inertia ixx="2.63979183333e-05" ixy="6.67968e-06" ixz="4.783625e-06" iyy="1.34948516667e-05" iyz="9.372e-06" izz="2.63979183333e-05"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_2.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_2.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="middle_joint_2" type="revolute">
+    <origin xyz="0.0 0.0 0.054" rpy="0 0 0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <parent link="middle_link_1"/>
+    <child link="middle_link_2"/>
+    <limit effort="15.0" lower="-0.274" upper="1.809" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="middle_link_2_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="middle_link_2"/> 
+	  <child link="middle_link_2_sphere_0"/>
+  </joint>
+  <link name="middle_link_2_sphere_0"/>
+  <joint name="middle_link_2_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 0.0 0.02"/>
+	  <parent link="middle_link_2"/> 
+	  <child link="middle_link_2_sphere_1"/>
+  </joint>
+  <link name="middle_link_2_sphere_1"/>
+
+  <link name="middle_link_3">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0096"/>
+      <inertia ixx="4.701248e-06" ixy="1.255968e-06" ixz="1.2936e-06" iyy="3.649312e-06" iyz="1.7622e-06" izz="4.701248e-06"/>
+    </inertial>
+      <visual>
+      <geometry>
+	      <mesh filename="../iiwa_allegro_description/meshes/biotac/biotac_sensor.stl"/>
+      </geometry>
+      <material name="Green"/>
+    </visual>
+    <collision>
+      <geometry>
+	      <mesh filename="../iiwa_allegro_description/meshes/biotac/biotac_sensor.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="middle_joint_3" type="revolute">
+    <origin xyz="0.0 0.0 0.0384" rpy="0 -1.57 -1.57"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="middle_link_2"/>
+    <child link="middle_link_3"/>
+    <limit effort="15.0" lower="-0.327" upper="1.718" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="middle_link_3_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="middle_link_3"/> 
+	  <child link="middle_link_3_sphere_0"/>
+  </joint>
+  <link name="middle_link_3_sphere_0"/>
+  <joint name="middle_link_3_joint_sphere_1" type="fixed">
+	  <origin xyz="0.02 0.0 0.00"/>
+	  <parent link="middle_link_3"/> 
+	  <child link="middle_link_3_sphere_1"/>
+  </joint>
+  <link name="middle_link_3_sphere_1"/>
+  <joint name="middle_link_3_joint_sphere_2" type="fixed">
+	  <origin xyz="0.03 0.0 0.01"/>
+	  <parent link="middle_link_3"/> 
+	  <child link="middle_link_3_sphere_2"/>
+  </joint>
+  <link name="middle_link_3_sphere_2"/>
+  
+  <joint name="middle_biotac_tip_joint" type="fixed">
+    <origin rpy="0 0 0.436319444444 " xyz="0.055 0.015 0"/>
+    <parent link="middle_link_3"/>
+    <child link="middle_biotac_tip"/>
+  </joint>
+
+  <link name="middle_biotac_tip">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <link name="middle_biotac_tip_y_pos">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <joint name="middle_biotac_tip_y_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. 0.1 0."/>
+    <parent link="middle_biotac_tip"/>
+    <child link="middle_biotac_tip_y_pos"/>
+  </joint>
+ 
+  <link name="middle_biotac_tip_y_neg">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <joint name="middle_biotac_tip_y_neg_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. -0.1 0."/>
+    <parent link="middle_biotac_tip"/>
+    <child link="middle_biotac_tip_y_neg"/>
+  </joint>
+
+
+  <link name="ring_link_0">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0119"/>
+      <inertia ixx="1.01666658333e-06" ixy="0.0" ixz="0.0" iyy="6.47677333333e-07" iyz="0.0" izz="1.01666658333e-06"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_0.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_0.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="ring_joint_0" type="revolute">
+    <origin xyz="0.0 -0.0435 -0.001542" rpy="0.08726646255 0.0 0.0"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="palm_link"/>
+    <child link="ring_link_0"/>
+    <limit effort="15.0" lower="-0.59" upper="0.57" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="ring_link_0_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="ring_link_0"/> 
+	  <child link="ring_link_0_sphere_0"/>
+  </joint>
+  <link name="ring_link_0_sphere_0"/>
+
+  <link name="ring_link_1">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.065"/>
+      <inertia ixx="7.95654166667e-05" ixy="1.7199e-05" ixz="8.75875e-06" iyy="2.47088833333e-05" iyz="2.413125e-05" izz="7.95654166667e-05"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_1.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_1.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="ring_joint_1" type="revolute">
+    <origin xyz="0.0 0.0 0.0164" rpy="0 0 0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <parent link="ring_link_0"/>
+    <child link="ring_link_1"/>
+    <limit effort="15.0" lower="-0.296" upper="1.71" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="ring_link_1_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="ring_link_1"/> 
+	  <child link="ring_link_1_sphere_0"/>
+  </joint>
+  <link name="ring_link_1_sphere_0"/>
+  <joint name="ring_link_1_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 0.0 0.02"/>
+	  <parent link="ring_link_1"/> 
+	  <child link="ring_link_1_sphere_1"/>
+  </joint>
+  <link name="ring_link_1_sphere_1"/>
+  <joint name="ring_link_1_joint_sphere_2" type="fixed">
+	  <origin xyz="0.0 0.0 0.04"/>
+	  <parent link="ring_link_1"/> 
+	  <child link="ring_link_1_sphere_2"/>
+  </joint>
+  <link name="ring_link_1_sphere_2"/>
+
+  <link name="ring_link_2">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0355"/>
+      <inertia ixx="2.63979183333e-05" ixy="6.67968e-06" ixz="4.783625e-06" iyy="1.34948516667e-05" iyz="9.372e-06" izz="2.63979183333e-05"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_2.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_2.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="ring_joint_2" type="revolute">
+    <origin xyz="0.0 0.0 0.054" rpy="0 0 0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <parent link="ring_link_1"/>
+    <child link="ring_link_2"/>
+    <limit effort="15.0" lower="-0.274" upper="1.809" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="ring_link_2_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="ring_link_2"/> 
+	  <child link="ring_link_2_sphere_0"/>
+  </joint>
+  <link name="ring_link_2_sphere_0"/>
+  <joint name="ring_link_2_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 0.0 0.02"/>
+	  <parent link="ring_link_2"/> 
+	  <child link="ring_link_2_sphere_1"/>
+  </joint>
+  <link name="ring_link_2_sphere_1"/>
+  <link name="ring_link_3">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0096"/>
+      <inertia ixx="4.701248e-06" ixy="1.255968e-06" ixz="1.2936e-06" iyy="3.649312e-06" iyz="1.7622e-06" izz="4.701248e-06"/>
+    </inertial>
+    <visual>
+      <geometry>
+	      <mesh filename="../iiwa_allegro_description/meshes/biotac/biotac_sensor.stl"/>
+      </geometry>
+      <material name="Green"/>
+    </visual>
+    <collision>
+      <geometry>
+	      <mesh filename="../iiwa_allegro_description/meshes/biotac/biotac_sensor.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="ring_joint_3" type="revolute">
+    <origin xyz="0.0 0.0 0.0384" rpy="0 -1.57 -1.57"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="ring_link_2"/>
+    <child link="ring_link_3"/>
+    <limit effort="15.0" lower="-0.327" upper="1.718" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="ring_link_3_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="ring_link_3"/> 
+	  <child link="ring_link_3_sphere_0"/>
+  </joint>
+  <link name="ring_link_3_sphere_0"/>
+  <joint name="ring_link_3_joint_sphere_1" type="fixed">
+	  <origin xyz="0.02 0.0 0.0"/>
+	  <parent link="ring_link_3"/> 
+	  <child link="ring_link_3_sphere_1"/>
+  </joint>
+  <link name="ring_link_3_sphere_1"/>
+  <joint name="ring_link_3_joint_sphere_2" type="fixed">
+	  <origin xyz="0.031 0.0 0.0"/>
+	  <parent link="ring_link_3"/> 
+	  <child link="ring_link_3_sphere_2"/>
+  </joint>
+  <link name="ring_link_3_sphere_2"/>
+ 
+  <joint name="ring_biotac_tip_joint" type="fixed">
+    <origin rpy="0 0 0.436319444444 " xyz="0.055 0.015 0"/>
+    <parent link="ring_link_3"/>
+    <child link="ring_biotac_tip"/>
+  </joint>
+  <link name="ring_biotac_tip">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <link name="ring_biotac_tip_y_pos">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <joint name="ring_biotac_tip_y_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. 0.1 0."/>
+    <parent link="ring_biotac_tip"/>
+    <child link="ring_biotac_tip_y_pos"/>
+  </joint>
+ 
+  <link name="ring_biotac_tip_y_neg">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <joint name="ring_biotac_tip_y_neg_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. -0.1 0."/>
+    <parent link="ring_biotac_tip"/>
+    <child link="ring_biotac_tip_y_neg"/>
+  </joint>
+
+  <link name="thumb_link_0">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0176"/>
+      <inertia ixx="1.89273333333e-05" ixy="7.16716e-06" ixz="5.35568e-06" iyy="1.43008213333e-05" iyz="6.8068e-06" izz="1.89273333333e-05"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_12_right.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_12_right.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="thumb_joint_0" type="revolute">
+    <origin xyz="-0.0182 0.022333 -0.045987" rpy="0.0 -1.65806278845 -1.417963259"/>
+    <axis xyz="-1.0 0.0 0.0"/>
+    <parent link="palm_link"/>
+    <child link="thumb_link_0"/>
+    <limit effort="15.0" lower="0.363" upper="1.62" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="thumb_link_0_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="thumb_link_0"/> 
+	  <child link="thumb_link_0_sphere_0"/>
+  </joint>
+  <link name="thumb_link_0_sphere_0"/>
+
+  <link name="thumb_link_1">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0119"/>
+      <inertia ixx="4.24250866667e-06" ixy="1.032087e-06" ixz="1.603525e-06" iyy="4.52362633333e-06" iyz="1.44808125e-06" izz="4.24250866667e-06"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_13.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_13.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="thumb_joint_1" type="revolute">
+    <origin xyz="-0.027 0.005 0.0399" rpy="0 0 0"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="thumb_link_0"/>
+    <child link="thumb_link_1"/>
+    <limit effort="15.0" lower="-0.205" upper="1.263" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="thumb_link_1_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="thumb_link_1"/> 
+	  <child link="thumb_link_1_sphere_0"/>
+  </joint>
+  <link name="thumb_link_1_sphere_0"/>
+
+  <link name="thumb_link_2">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.038"/>
+      <inertia ixx="4.30439933333e-05" ixy="9.57068e-06" ixz="5.1205e-06" iyy="1.44451933333e-05" iyz="1.342825e-05" izz="4.30439933333e-05"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/link_14.stl"/>
+      </geometry>
+      <material name="Black"/>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/allegro/collision/link_14.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="thumb_joint_2" type="revolute">
+    <origin xyz="0.0 0.0 0.0177" rpy="0 0 0"/>
+    <axis xyz="0.0 1.0 0.0"/>
+    <parent link="thumb_link_1"/>
+    <child link="thumb_link_2"/>
+    <limit effort="15.0" lower="-0.289" upper="1.744" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+    </joint>
+  <joint name="thumb_link_2_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="thumb_link_2"/> 
+	  <child link="thumb_link_2_sphere_0"/>
+  </joint>
+  <link name="thumb_link_2_sphere_0"/>
+  <joint name="thumb_link_2_joint_sphere_1" type="fixed">
+	  <origin xyz="0.0 0.0 0.025"/>
+	  <parent link="thumb_link_2"/> 
+	  <child link="thumb_link_2_sphere_1"/>
+  </joint>
+  <link name="thumb_link_2_sphere_1"/>
+
+  <link name="thumb_link_3">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.0388"/>
+      <inertia ixx="3.29223173333e-05" ixy="8.042076e-06" ixz="5.2283e-06" iyy="1.47493026667e-05" iyz="1.1283525e-05" izz="3.29223173333e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+	      <mesh filename="../iiwa_allegro_description/meshes/biotac/biotac_sensor.stl"/>
+      </geometry>
+      <material name="Green"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 -0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+	      <mesh filename="../iiwa_allegro_description/meshes/biotac/biotac_sensor.stl"/>
+      </geometry>
+    </collision>
+    </link>
+  <joint name="thumb_link_3_joint_sphere_0" type="fixed">
+	  <origin xyz="0.0 0.0 0.00"/>
+	  <parent link="thumb_link_3"/> 
+	  <child link="thumb_link_3_sphere_0"/>
+  </joint>
+  <link name="thumb_link_3_sphere_0"/>
+  <joint name="thumb_link_3_joint_sphere_1" type="fixed">
+	  <origin xyz="0.02 0.0 0.0"/>
+	  <parent link="thumb_link_3"/> 
+	  <child link="thumb_link_3_sphere_1"/>
+  </joint>
+  <link name="thumb_link_3_sphere_1"/>
+  <joint name="thumb_link_3_joint_sphere_2" type="fixed">
+	  <origin xyz="0.04 0.0 0.0"/>
+	  <parent link="thumb_link_3"/> 
+	  <child link="thumb_link_3_sphere_2"/>
+  </joint>
+  <link name="thumb_link_3_sphere_2"/>
+
+  <joint name="thumb_joint_3" type="revolute">
+    <origin xyz="0.0 0.0 0.051" rpy="0 -1.57 -1.57"/>
+    <axis xyz="0.0 0.0 1.0"/>
+    <parent link="thumb_link_2"/>
+    <child link="thumb_link_3"/>
+    <limit effort="15.0" lower="-0.262" upper="1.819" velocity="7.0"/>
+    <dynamics damping="0.0" friction="0.0"/>
+  </joint>  
+
+  <joint name="thumb_biotac_tip_joint" type="fixed">
+    <origin rpy="0 0 0.436319444444 " xyz="0.07 0.01 0"/>
+    <parent link="thumb_link_3"/>
+    <child link="thumb_biotac_tip"/>
+  </joint>
+
+  <link name="thumb_biotac_tip">
+    <inertial>
+      <mass value="0.1"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <link name="thumb_biotac_tip_y_pos">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <joint name="thumb_biotac_tip_y_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. 0.1 0."/>
+    <parent link="thumb_biotac_tip"/>
+    <child link="thumb_biotac_tip_y_pos"/>
+  </joint>
+ 
+  <link name="thumb_biotac_tip_y_neg">
+    <inertial>
+      <mass value="0.04"/>
+      <inertia ixx="5.1458e-5" ixy="0" ixz="0" iyy="5.1458e-5" iyz="0" izz="6.125e-5"/>
+    </inertial>
+  </link>
+
+  <joint name="thumb_biotac_tip_y_neg_joint" type="fixed">
+    <origin rpy="0. 0. 0." xyz="0. -0.1 0."/>
+    <parent link="thumb_biotac_tip"/>
+    <child link="thumb_biotac_tip_y_neg"/>
+  </joint>
+
+
+  <link name="lbr4_mount">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.24"/>
+      <inertia ixx="0.000126" ixy="0.0" ixz="0.0" iyy="0.000126" iyz="0.0" izz="0.000243"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/mounts/kuka_mount.stl"/>
+      </geometry>
+      <material name="LBR4_Grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <mesh filename="ll4ma_robots_description/meshes/mounts/kuka_mount.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="lbr4_mount_joint" type="fixed">
+    <origin xyz="0.0 0.0 0.02" rpy="-3.14159265359 0.0 1.57"/>
+    <parent link="optoforce_sensor_link"/>
+    <child link="lbr4_mount"/>
+  </joint>
+  <joint name="lbr4_allegro" type="fixed">
+    <!--origin xyz="0.0 0.0 0.0" rpy="0.0 1.57 3.14"/-->
+    <origin xyz="-0.0425 -0.0425 0.0" rpy="0.0 1.57 0"/>
+    <parent link="lbr4_mount"/>
+    <child link="allegro_mount"/>
+  </joint>
+</robot>

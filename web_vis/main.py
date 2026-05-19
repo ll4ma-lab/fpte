@@ -1,0 +1,2145 @@
+from __future__ import annotations
+
+import argparse
+import sys
+import threading
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import numpy as np
+from scipy.stats import qmc
+import torch
+import trimesh
+import viser
+import yourdfpy
+from curobo.types import JointState
+from viser.extras import ViserUrdf
+
+from web_vis.local_imports import prefer_repo_src
+
+prefer_repo_src(REPO_ROOT)
+
+from fpte_paths import DEFAULT_OBJECT_MESH_PATH
+from fpte_paths import MODELS_DIR
+from perception.pcd_utils import farthest_point_sampling_slow_less_memory
+from motion_planners.curobo_v2_motion_planner import (
+    CuroboMotionPlanner,
+    DEFAULT_TOOL_FRAME,
+    FULL_ARM_URDF_PATH,
+    HAND_URDF_PATH,
+    ROBOT_CONFIG_PATH,
+)
+# from rrt.rrt_planner import RRTPlanner
+from ffhnet.bps import get_random_basis
+from grasp_pipeline.candidates import best_score_index
+from grasp_pipeline.candidates import estimate_object_frame_and_encode_pcd
+from grasp_pipeline.candidates import sample_grasp_candidates
+from grasp_pipeline.candidates import score_grasp_candidates
+from grasp_pipeline.candidates import transform_palm_poses_to_world
+from grasp_pipeline.model_runtime import load_generator_and_evaluator
+
+from my_utils import torch_T_to_xyz_xyzw
+from web_vis.collision_sphere_utils import load_yaml_collision_spheres
+from web_vis.ik_custom_mesh_candidate_logic import build_evaluator_inputs
+from web_vis.ik_custom_mesh_candidate_logic import build_planned_trajectory_candidates
+from web_vis.ik_custom_mesh_candidate_logic import build_planning_arrays
+from web_vis.ik_custom_mesh_candidate_logic import filter_entries_by_collision_mask
+from web_vis.ik_custom_mesh_collision_viz import compute_curobo_collision_spheres_for_q
+from web_vis.ik_custom_mesh_collision_viz import compute_yaml_collision_spheres_for_q
+from web_vis.ik_custom_mesh_gui_utils import restore_cached_candidate_preview
+from web_vis.ik_custom_mesh_planning_logic import build_after_planning_report_rows
+from web_vis.ik_custom_mesh_planning_logic import build_after_row_lookup
+from web_vis.ik_custom_mesh_planning_logic import build_after_status_lookup
+from web_vis.ik_custom_mesh_planning_logic import build_before_planning_report_rows
+from web_vis.ik_custom_mesh_planning_logic import build_before_status_lookup
+from web_vis.ik_custom_mesh_planning_logic import combine_chunk_diagnostics
+from web_vis.ik_custom_mesh_planning_logic import build_rejected_trajectory_lookup
+from web_vis.ik_custom_mesh_planning_logic import finalize_chunk_plan_outcome
+from web_vis.ik_custom_mesh_planning_logic import safe_trajectory_candidate_mask as compute_safe_trajectory_candidate_mask
+from web_vis.ik_custom_mesh_planning_logic import summarize_postplanning_status as compute_postplanning_status
+from web_vis.ik_custom_mesh_snapshot_utils import build_compute_grasp_attempt_snapshot_payload
+from web_vis.ik_custom_mesh_snapshot_utils import build_rejected_trajectory_debug_snapshot_payload
+from web_vis.ik_custom_mesh_snapshot_utils import build_rejected_trajectory_summary_snapshot_payload
+from web_vis.ik_custom_mesh_snapshot_utils import build_trajectory_debug_snapshot_payload
+from web_vis.ik_custom_mesh_snapshot_utils import compute_first_collision_step
+from web_vis.ik_custom_mesh_state import make_planning_report_state
+from web_vis.ik_custom_mesh_state import make_preview_state
+from web_vis.ik_custom_mesh_state import make_trajectory_state
+from web_vis.ik_custom_mesh_utils import clear_handles
+from web_vis.ik_custom_mesh_utils import get_table_world_pose_and_dims
+from web_vis.ik_custom_mesh_utils import get_workspace_bounds
+from web_vis.ik_custom_mesh_utils import load_target_mesh
+from web_vis.ik_custom_mesh_utils import rpy_to_matrix
+from web_vis.ik_custom_mesh_utils import rpy_to_wxyz
+from web_vis.planning_report import build_before_after_planning_report
+from web_vis.planning_report import format_before_after_planning_report
+
+
+GENERATOR_MODEL_PATH = MODELS_DIR / "cvae.pt"
+EVALUATOR_MODEL_PATH = MODELS_DIR / "evaluator.pt"
+DEBUG_TRAJECTORY_DUMP_PATH = Path(__file__).with_name("latest_trajectory_debug.npz")
+REJECTED_TRAJECTORY_DUMP_PATH = Path(__file__).with_name("latest_rejected_trajectory_debug.npz")
+REJECTED_TRAJECTORY_SUMMARY_DUMP_PATH = Path(__file__).with_name("latest_rejected_trajectory_summary.npz")
+PLAN_ATTEMPT_DUMP_PATH = Path(__file__).with_name("latest_compute_grasp_trajectory_debug.npz")
+TOP_RANK_COUNT = 3
+
+
+def validate_fixed_paths() -> None:
+    required_paths = {
+        "full-arm cuRobo config": ROBOT_CONFIG_PATH,
+        "full-arm lbr4_allegro URDF": FULL_ARM_URDF_PATH,
+        "hand-only allegro_biotac URDF": HAND_URDF_PATH,
+        "default object mesh": DEFAULT_OBJECT_MESH_PATH,
+        "generator model": GENERATOR_MODEL_PATH,
+        "evaluator model": EVALUATOR_MODEL_PATH,
+    }
+    missing = [f"{label}: {path}" for label, path in required_paths.items() if not Path(path).exists()]
+    if missing:
+        raise FileNotFoundError("Missing required package paths:\n" + "\n".join(missing))
+
+
+def load_visual_urdf(urdf_path: Path) -> yourdfpy.URDF:
+    return yourdfpy.URDF.load(
+        urdf_path,
+        load_meshes=True,
+        build_scene_graph=True,
+        load_collision_meshes=False,
+        build_collision_scene_graph=False,
+        filename_handler=lambda fname: str((urdf_path.parent / fname).resolve()),
+    )
+
+
+def create_visualized_urdf(
+    server: viser.ViserServer,
+    urdf_path: Path,
+    *,
+    root_node_name: str = "/",
+    mesh_color_override: tuple[int, int, int] | tuple[int, int, int, int] | None = None,
+) -> tuple[yourdfpy.URDF, ViserUrdf, np.ndarray]:
+    urdf = load_visual_urdf(urdf_path)
+    viser_urdf = ViserUrdf(
+        server,
+        urdf_or_path=urdf,
+        root_node_name=root_node_name,
+        load_meshes=True,
+        load_collision_meshes=False,
+        mesh_color_override=mesh_color_override,
+    )
+    initial_config: list[float] = []
+    for _joint_name, (lower, upper) in viser_urdf.get_actuated_joint_limits().items():
+        lower = lower if lower is not None else -np.pi
+        upper = upper if upper is not None else np.pi
+        initial_config.append(0.0 if lower < -0.1 and upper > 0.1 else (lower + upper) / 2.0)
+    return urdf, viser_urdf, np.asarray(initial_config, dtype=np.float32)
+
+
+def get_visual_hand_base_T_palm(hand_visual_urdf: yourdfpy.URDF) -> np.ndarray:
+    return np.asarray(
+        hand_visual_urdf.get_transform(
+            DEFAULT_TOOL_FRAME,
+            hand_visual_urdf.base_link,
+        ),
+        dtype=np.float32,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--mesh_path", type=Path, default=DEFAULT_OBJECT_MESH_PATH)
+    parser.add_argument("--mesh_scale", type=float, default=1.0)
+    parser.add_argument("--batch_size", type=int, default=64)
+    parser.add_argument("--max_sampling_attempts", type=int, default=0)
+    args = parser.parse_args()
+
+    validate_fixed_paths()
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is required for this workstation grasp visualization.")
+
+    batch_size = args.batch_size
+    max_sampling_attempts = args.max_sampling_attempts
+    target_collision_free_count = 256
+    candidate_sample_count = 2048
+    # Full 23-DoF trajopt still benefits from batching on an idle 3090 Ti, but
+    # 256-candidate replay OOMs at 256 while 64 remains comfortably stable.
+    trajectory_plan_batch_size = 64
+    seed_cost_penalty_threshold = 1.0e5
+    mesh_path = args.mesh_path
+    device = torch.device("cuda")
+    dtype = torch.float32
+
+    server = viser.ViserServer(port=args.port)
+    server.gui.configure_theme(control_layout="fixed", control_width="large")
+    server.initial_camera.position = (1.2, 1.2, 1.2)
+    server.initial_camera.look_at = (0.0, 0.0, 0.4)
+
+    server.scene.add_grid("/grid", width=2, height=2, position=(0, 0, 0))
+
+    table_pose, table_dims = get_table_world_pose_and_dims()
+    table_center = table_pose[:3, 3].copy()
+    table_wxyz = trimesh.transformations.quaternion_from_matrix(table_pose).astype(np.float32)
+    planner_table_kwargs = {
+        "table_xyz": table_center.copy(),
+        "table_wxyz": table_wxyz.copy(),
+        "table_dims": table_dims.copy(),
+    }
+    table_top_z = float(table_center[2] + table_dims[2] * 0.5)
+    x_bounds, y_bounds = get_workspace_bounds()
+    pose_sampler = qmc.Halton(d=2)
+
+    motion_planner = CuroboMotionPlanner(batch_size=trajectory_plan_batch_size)
+    yaml_collision_spheres = load_yaml_collision_spheres(Path(ROBOT_CONFIG_PATH))
+    collision_sphere_index_to_link: list[str] = []
+    for link_name, spheres in yaml_collision_spheres.items():
+        collision_sphere_index_to_link.extend([str(link_name)] * int(spheres.shape[0]))
+    #motion_planner = RRTPlanner(batch_size=batch_size, ik_pos_threshold=0.03, teleport=True)
+    # joint_limits = get_joint_limits(motion_planner)
+
+    full_arm_visual_urdf, viser_urdf, initial_robot_q = create_visualized_urdf(server, FULL_ARM_URDF_PATH)
+    _, collision_robot_urdf, _ = create_visualized_urdf(
+        server,
+        FULL_ARM_URDF_PATH,
+        root_node_name="/collision_robot_overlay",
+        mesh_color_override=(255, 64, 64),
+    )
+    collision_robot_urdf.show_visual = False
+    collision_sphere_urdf = ViserUrdf(
+        server,
+        urdf_or_path=FULL_ARM_URDF_PATH,
+        root_node_name="/collision_sphere_kinematics",
+        load_meshes=False,
+        load_collision_meshes=False,
+    )
+    collision_sphere_urdf.show_visual = False
+    collision_sphere_kinematics_urdf = yourdfpy.URDF.load(
+        FULL_ARM_URDF_PATH,
+        build_scene_graph=True,
+        build_collision_scene_graph=False,
+        load_meshes=False,
+        load_collision_meshes=False,
+        filename_handler=lambda fn: str((FULL_ARM_URDF_PATH.parent / fn).resolve()),
+    )
+
+    hand_urdf_path = HAND_URDF_PATH
+    hand_visual_urdf = load_visual_urdf(hand_urdf_path)
+    hand_visual_base_T_palm = get_visual_hand_base_T_palm(hand_visual_urdf)
+    motion_planner.initialize_hand_collision_checker()
+
+    mesh = load_target_mesh(mesh_path, args.mesh_scale)
+
+    # in true mesh frame
+    vertices = np.asarray(mesh.vertices, dtype=np.float32)
+    mesh_sampled = farthest_point_sampling_slow_less_memory(torch.tensor(vertices), 512)
+
+    mesh_handle = server.scene.add_mesh_trimesh(
+        "/target_mesh",
+        mesh=mesh,
+        position=(float(table_center[0]), float(table_center[1]), table_top_z),
+    )
+
+    server.scene.add_box(
+        "/table",
+        color=(139, 94, 60),
+        dimensions=tuple(float(v) for v in table_dims),
+        wxyz=tuple(float(v) for v in table_wxyz),
+        position=tuple(float(v) for v in table_center),
+    )
+
+    model_runtime = load_generator_and_evaluator(GENERATOR_MODEL_PATH, EVALUATOR_MODEL_PATH, device)
+    generator = model_runtime.generator
+    evaluator = model_runtime.evaluator
+    bps_basis = get_random_basis()
+
+    gui_tabs = server.gui.add_tab_group()
+    home_tab = gui_tabs.add_tab("Home")
+    environment_tab = gui_tabs.add_tab("Environment")
+    planning_report_tab = gui_tabs.add_tab("Planning Report")
+
+    with home_tab:
+        with server.gui.add_folder("Home Controls"):
+            gui_status = server.gui.add_html(
+                "<div style='margin:0; padding:0; font-weight:600; color:#6b7280;'>Status: Idle</div>"
+            )
+            with server.gui.add_folder("Trajectory Computation"):
+                gui_run_ik = server.gui.add_button("Compute Grasp Trajectory")
+                gui_estimated_success = server.gui.add_html(
+                    "<div style='margin:0; padding:0 0 0 10px; font-weight:600; color:#6b7280;'>Estimated success rate: N/A</div>"
+                )
+                gui_trajectory_step = server.gui.add_slider(
+                    "Trajectory Step",
+                    min=0.0,
+                    max=1.0,
+                    step=1.0,
+                    initial_value=0.0,
+                    disabled=True,
+                )
+                gui_jump_to_collision_step = server.gui.add_button("Jump To Collision Step", disabled=True)
+                gui_play_trajectory = server.gui.add_button("Play Trajectory", disabled=True)
+                gui_stop_trajectory = server.gui.add_button("Stop Trajectory", disabled=True)
+            with server.gui.add_folder("Planning Summary"):
+                gui_home_planning_summary = server.gui.add_html("")
+            with server.gui.add_folder("Visualizing Grasp Candidates"):
+                gui_generate_candidates = server.gui.add_button("Visualize Grasp Candidates")
+                gui_prev_candidate = server.gui.add_button("Index Down")
+                gui_next_candidate = server.gui.add_button("Index Up")
+                gui_candidate_index = server.gui.add_number(
+                    "Candidate Hand",
+                    min=1.0,
+                    max=1.0,
+                    step=1.0,
+                    initial_value=1.0,
+                    disabled=True,
+                )
+    with environment_tab:
+        with server.gui.add_folder("Environment Controls"):
+            gui_randomize_pose = server.gui.add_button("Randomize Object Pose")
+        with server.gui.add_folder("Object Pose"):
+            gui_target_xyz = server.gui.add_vector3(
+                "Target XYZ",
+                initial_value=(0.5, 0.5, 0.5),
+                step=0.01,
+            )
+            gui_target_rpy = server.gui.add_vector3(
+                "Target RPY (rad)",
+                initial_value=(0.0, 0.0, 0.0),
+                step=0.05,
+            )
+    with planning_report_tab:
+        empty_planning_report_html = (
+            "<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>"
+            "Run planning to populate the top-ranked before/after grasp report."
+            "</div>"
+        )
+        gui_before_planning_report = server.gui.add_html(
+            empty_planning_report_html,
+        )
+        with server.gui.add_folder("Pre-Planning Actions"):
+            gui_before_rank_buttons = [
+                server.gui.add_button(f"Show target/result pose #{rank + 1}", disabled=True)
+                for rank in range(TOP_RANK_COUNT)
+            ]
+            gui_rejected_rank_buttons = [
+                server.gui.add_button(f"Show rejected trajectory #{rank + 1}", disabled=True)
+                for rank in range(TOP_RANK_COUNT)
+            ]
+        gui_after_planning_report = server.gui.add_html(
+            empty_planning_report_html,
+        )
+        with server.gui.add_folder("Post-Planning Actions"):
+            gui_after_rank_buttons = [
+                server.gui.add_button(f"Show target/result pose #{rank + 1}", disabled=True)
+                for rank in range(TOP_RANK_COUNT)
+            ]
+            gui_after_trajectory_rank_buttons = [
+                server.gui.add_button(f"Show planned trajectory #{rank + 1}", disabled=True)
+                for rank in range(TOP_RANK_COUNT)
+            ]
+
+    current_q = initial_robot_q.copy()
+    viser_urdf.update_cfg(current_q)
+    collision_robot_urdf.update_cfg(current_q)
+
+    def get_target_pose_from_gui() -> np.ndarray:
+        x, y, z = gui_target_xyz.value
+        roll, pitch, yaw = gui_target_rpy.value
+
+        target_T = np.eye(4, dtype=np.float32)
+        target_T[:3, :3] = rpy_to_matrix(float(roll), float(pitch), float(yaw))
+        target_T[:3, 3] = np.array([x, y, z], dtype=np.float32)
+        return target_T
+
+    def update_mesh_pose_from_gui() -> None:
+        x, y, z = gui_target_xyz.value
+        roll, pitch, yaw = gui_target_rpy.value
+
+        mesh_handle.position = (float(x), float(y), float(z))
+        if hasattr(mesh_handle, "wxyz"):
+            mesh_handle.wxyz = tuple(float(v) for v in rpy_to_wxyz(float(roll), float(pitch), float(yaw)))
+
+    def set_status(message: str, color: str = "#6b7280") -> None:
+        gui_status.content = (
+            f"<div style='margin:0; padding:0 0 0 10px; font-weight:600; color:{color};'>{message}</div>"
+        )
+
+    def set_estimated_success_rate(probability: float | None, color: str = "#6b7280") -> None:
+        if probability is None:
+            message = "Estimated success rate: N/A"
+        else:
+            message = f"Estimated success rate: {float(probability) * 100.0:.1f}%"
+        gui_estimated_success.content = (
+            f"<div style='margin:0; padding:0 0 0 10px; font-weight:600; color:{color};'>{message}</div>"
+        )
+
+    rng = np.random.default_rng()
+
+    preview_state = make_preview_state()
+    trajectory_state = make_trajectory_state()
+    planning_report_state = make_planning_report_state()
+    preview_root_name = "/candidate_grasp_preview"
+    planning_report_root_name = "/planning_report_preview"
+
+    def clear_candidate_preview_handles() -> None:
+        if hasattr(server, "_candidate_grasp_preview_handles"):
+            clear_handles(server._candidate_grasp_preview_handles)
+        server._candidate_grasp_preview_handles = []
+
+    def clear_planning_report_handles(stage: str | None = None) -> None:
+        del stage
+        clear_handles(planning_report_state["selection_handles"])
+        planning_report_state["selection_handles"] = []
+        clear_collision_step_visualization()
+
+    def clear_collision_step_visualization() -> None:
+        planning_report_state["collision_blink_epoch"] += 1
+        clear_handles(planning_report_state["collision_sphere_handles"])
+        clear_handles(planning_report_state["environment_handles"])
+        planning_report_state["collision_sphere_handles"] = []
+        planning_report_state["environment_handles"] = []
+
+    def start_collision_sphere_blink(
+        handles: list[object],
+        *,
+        blink_period_seconds: float = 0.3,
+    ) -> None:
+        if not handles:
+            return
+        planning_report_state["collision_blink_epoch"] += 1
+        blink_epoch = int(planning_report_state["collision_blink_epoch"])
+
+        def _set_blink_state(handle: object, blink_on: bool) -> None:
+            try:
+                handle.opacity = 1.0 if blink_on else 0.08
+                return
+            except Exception:
+                pass
+            try:
+                handle.visible = blink_on
+            except Exception:
+                pass
+
+        def _worker() -> None:
+            blink_on = False
+            while blink_epoch == int(planning_report_state["collision_blink_epoch"]):
+                for handle in handles:
+                    _set_blink_state(handle, blink_on)
+                blink_on = not blink_on
+                time.sleep(blink_period_seconds)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def set_candidate_slider_value(value: int) -> None:
+        preview_state["syncing_candidate_slider"] = True
+        try:
+            gui_candidate_index.value = float(value)
+        finally:
+            preview_state["syncing_candidate_slider"] = False
+
+    def update_candidate_navigation_controls() -> None:
+        entries = preview_state["candidate_preview_entries"]
+        has_entries = bool(entries)
+        gui_candidate_index.disabled = not has_entries
+        gui_prev_candidate.disabled = not has_entries
+        gui_next_candidate.disabled = not has_entries
+        if has_entries:
+            gui_candidate_index.min = 1.0
+            gui_candidate_index.max = float(len(entries))
+            set_candidate_slider_value(max(1, preview_state["candidate_preview_index"] + 1))
+        else:
+            gui_candidate_index.min = 1.0
+            gui_candidate_index.max = 1.0
+            set_candidate_slider_value(1)
+
+    def set_trajectory_slider_value(value: int) -> None:
+        trajectory_state["syncing_step_slider"] = True
+        try:
+            gui_trajectory_step.value = float(value)
+        finally:
+            trajectory_state["syncing_step_slider"] = False
+
+    def configure_trajectory_slider(last_step: int, disabled: bool) -> None:
+        """Keep the GUI slider in a valid numeric range.
+
+        The viser/Flet slider frontend can surface NaN when min == max, so keep
+        at least a unit span even when the control is disabled.
+        """
+
+        gui_trajectory_step.min = 0.0
+        gui_trajectory_step.max = float(max(1, last_step))
+        gui_trajectory_step.disabled = disabled
+
+    def update_rejected_trajectory_collision_visual(step_idx: int | None) -> None:
+        collision_step_idx = trajectory_state["rejected_first_collision_step"]
+        collision_source = str(trajectory_state.get("rejected_collision_source", "yaml"))
+        show_collision_spheres_only = (
+            bool(trajectory_state["highlight_rejected_collision"])
+            and collision_source != "self"
+            and collision_step_idx is not None
+            and int(collision_step_idx) >= 0
+            and step_idx is not None
+            and int(step_idx) == int(collision_step_idx)
+        )
+        collision_robot_urdf.show_visual = (
+            bool(trajectory_state["highlight_rejected_collision"])
+            and collision_source == "self"
+            and collision_step_idx is not None
+            and int(collision_step_idx) >= 0
+            and step_idx is not None
+            and int(step_idx) == int(collision_step_idx)
+        )
+        viser_urdf.show_visual = not show_collision_spheres_only
+
+    def update_collision_step_visualization(step_idx: int | None) -> None:
+        collision_step_idx = trajectory_state["rejected_first_collision_step"]
+        collision_source = str(trajectory_state.get("rejected_collision_source", "yaml"))
+        q_traj = trajectory_state["q"]
+        should_show = (
+            bool(trajectory_state["highlight_rejected_collision"])
+            and q_traj is not None
+            and collision_step_idx is not None
+            and int(collision_step_idx) >= 0
+            and step_idx is not None
+            and int(step_idx) == int(collision_step_idx)
+        )
+        if not should_show:
+            clear_collision_step_visualization()
+            return
+        if collision_source == "self":
+            clear_collision_step_visualization()
+            return
+
+        q_step = np.asarray(q_traj[int(step_idx)], dtype=np.float32)
+        if collision_source == "curobo":
+            world_spheres_np, sphere_collision_np = compute_curobo_collision_spheres_for_q(
+                q_step,
+                collision_planner=motion_planner,
+                dtype=dtype,
+                device=device,
+            )
+            skipped_links: list[str] = []
+        else:
+            world_spheres_np, sphere_collision_np, skipped_links = compute_yaml_collision_spheres_for_q(
+                q_step,
+                collision_planner=motion_planner,
+                collision_sphere_kinematics_urdf=collision_sphere_kinematics_urdf,
+                yaml_collision_spheres=yaml_collision_spheres,
+                dtype=dtype,
+                device=device,
+            )
+        if world_spheres_np.shape[0] == 0:
+            clear_collision_step_visualization()
+            set_status(
+                f"Status: could not compute {collision_source} collision spheres for the rejected step",
+                "#dc2626",
+            )
+            return
+        clear_collision_step_visualization()
+
+        environment_handles: list[object] = []
+        object_T_world = preview_state["object_T_world_np"]
+        if object_T_world is None:
+            object_T_world = get_target_pose_from_gui().astype(np.float32)
+        object_wxyz = trimesh.transformations.quaternion_from_matrix(object_T_world).astype(np.float32)
+        environment_handles.append(
+            server.scene.add_mesh_simple(
+                f"{planning_report_root_name}/collision_environment/object",
+                vertices=np.asarray(mesh.vertices, dtype=np.float32),
+                faces=np.asarray(mesh.faces, dtype=np.int32),
+                color=(255, 64, 64),
+                opacity=0.2,
+                position=tuple(float(v) for v in object_T_world[:3, 3]),
+                wxyz=tuple(float(v) for v in object_wxyz),
+            )
+        )
+        environment_handles.append(
+            server.scene.add_box(
+                f"{planning_report_root_name}/collision_environment/table",
+                color=(255, 64, 64),
+                dimensions=tuple(float(v) for v in table_dims),
+                wxyz=tuple(float(v) for v in table_wxyz),
+                position=tuple(float(v) for v in table_center),
+                opacity=0.2,
+            )
+        )
+
+        collision_sphere_handles: list[object] = []
+        colliding_handles: list[object] = []
+        for sphere_idx, sphere in enumerate(world_spheres_np):
+            handle = server.scene.add_icosphere(
+                f"{planning_report_root_name}/collision_spheres/{sphere_idx}",
+                radius=float(sphere[3]),
+                color=(255, 64, 64) if bool(sphere_collision_np[sphere_idx]) else (64, 200, 96),
+                opacity=0.75,
+                position=tuple(float(v) for v in sphere[:3]),
+            )
+            collision_sphere_handles.append(handle)
+            if bool(sphere_collision_np[sphere_idx]):
+                colliding_handles.append(handle)
+        planning_report_state["environment_handles"] = environment_handles
+        planning_report_state["collision_sphere_handles"] = collision_sphere_handles
+        start_collision_sphere_blink(colliding_handles)
+        if skipped_links:
+            print(f"[collision-visualization] skipped YAML sphere links: {skipped_links}")
+
+    def update_jump_to_collision_button() -> None:
+        gui_jump_to_collision_step.disabled = not bool(trajectory_state["jump_to_collision_step_available"])
+
+    def clear_trajectory() -> None:
+        trajectory_state["q"] = None
+        trajectory_state["stop_playback"] = True
+        trajectory_state["stop_at_rejected_collision_step"] = False
+        trajectory_state["rejected_first_collision_step"] = None
+        trajectory_state["rejected_collision_summary"] = ""
+        trajectory_state["highlight_rejected_collision"] = False
+        trajectory_state["jump_to_collision_step_available"] = False
+        play_thread = trajectory_state["play_thread"]
+        if (
+            play_thread is not None
+            and play_thread.is_alive()
+            and threading.current_thread() is not play_thread
+        ):
+            play_thread.join(timeout=0.2)
+        trajectory_state["play_thread"] = None
+        configure_trajectory_slider(last_step=0, disabled=True)
+        set_trajectory_slider_value(0)
+        gui_play_trajectory.disabled = True
+        gui_stop_trajectory.disabled = True
+        update_jump_to_collision_button()
+        update_rejected_trajectory_collision_visual(None)
+        clear_collision_step_visualization()
+
+    def format_home_summary_value(value: object) -> str:
+        if value is None:
+            return "N/A"
+        try:
+            return f"{float(value) * 100.0:.2f}%"
+        except (TypeError, ValueError):
+            return "N/A"
+
+    def build_home_planning_summary_html(
+        before_rows: list[dict[str, object]],
+        after_rows: list[dict[str, object]],
+    ) -> str:
+        def build_stage_table_html(
+            title: str,
+            rows: list[dict[str, object]],
+            success_rate_key: str,
+            footer_text: str = "",
+        ) -> str:
+            row_html: list[str] = []
+            for rank in range(TOP_RANK_COUNT):
+                row = rows[rank] if rank < len(rows) else None
+                candidate_id = "N/A" if row is None else str(int(row["candidate_id"]))
+                success_rate = "N/A" if row is None else format_home_summary_value(row.get(success_rate_key))
+                row_html.append(
+                    "<tr>"
+                    f"<td style='padding:5px 8px; border-bottom:1px solid #e5e7eb;'>{rank + 1}</td>"
+                    f"<td style='padding:5px 8px; border-bottom:1px solid #e5e7eb;'>{candidate_id}</td>"
+                    f"<td style='padding:5px 8px; border-bottom:1px solid #e5e7eb;'>{success_rate}</td>"
+                    "</tr>"
+                )
+            footer_html = (
+                f"<div style='padding:6px 0 0 0; font-size:12px; color:#000000;'>{footer_text}</div>"
+                if footer_text
+                else ""
+            )
+            return (
+                "<div style='margin:0 0 12px 0;'>"
+                f"<div style='padding:0 0 6px 0; font-weight:600; color:#374151;'>{title}</div>"
+                "<table style='width:100%; border-collapse:collapse; font-size:12px;'>"
+                "<thead><tr style='text-align:left; background:#f8fafc;'>"
+                "<th style='padding:5px 8px; border-bottom:1px solid #cbd5e1;'>rank</th>"
+                "<th style='padding:5px 8px; border-bottom:1px solid #cbd5e1;'>id</th>"
+                "<th style='padding:5px 8px; border-bottom:1px solid #cbd5e1;'>success likelihood [%]</th>"
+                "</tr></thead>"
+                f"<tbody>{''.join(row_html)}</tbody>"
+                "</table>"
+                f"{footer_html}"
+                "</div>"
+            )
+        after_footer_text = "for more information, open 'Planning Report' tab on the top"
+        return (
+            "<div>"
+            f"{build_stage_table_html('Before Planning', before_rows, 'before_success_rate')}"
+            f"{build_stage_table_html('After Planning', after_rows, 'after_success_rate', after_footer_text)}"
+            "</div>"
+        )
+
+    def update_home_planning_summary() -> None:
+        gui_home_planning_summary.content = build_home_planning_summary_html(
+            planning_report_state["before_rows"],
+            planning_report_state["after_rows"],
+        )
+
+    def set_planning_report(
+        before_html_content: str,
+        after_html_content: str,
+        *,
+        before_rows: list[dict[str, object]] | None = None,
+        after_rows: list[dict[str, object]] | None = None,
+    ) -> None:
+        clear_planning_report_handles()
+        planning_report_state["before_rows"] = list(before_rows or [])
+        planning_report_state["after_rows"] = list(after_rows or [])
+        gui_before_planning_report.content = before_html_content
+        gui_after_planning_report.content = after_html_content
+        for rank, button in enumerate(gui_before_rank_buttons):
+            button.disabled = rank >= len(planning_report_state["before_rows"])
+        for rank, button in enumerate(gui_after_rank_buttons):
+            button.disabled = rank >= len(planning_report_state["after_rows"])
+        for rank, button in enumerate(gui_after_trajectory_rank_buttons):
+            button.disabled = (
+                rank >= len(planning_report_state["after_rows"])
+                or planning_report_state["after_rows"][rank].get("planned_q_traj") is None
+            )
+        for rank, button in enumerate(gui_rejected_rank_buttons):
+            button.disabled = (
+                rank >= len(planning_report_state["before_rows"])
+                or planning_report_state["before_rows"][rank].get("rejected_q_traj") is None
+            )
+        update_home_planning_summary()
+
+    def reset_planning_report() -> None:
+        clear_planning_report_handles()
+        set_planning_report(
+            "<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>Run planning to populate the top-ranked pre-planning grasp report.</div>",
+            "<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>Run planning to populate the top-ranked post-planning grasp report.</div>",
+        )
+
+    update_home_planning_summary()
+
+    def summarize_postplanning_status(
+        *,
+        planner_success: torch.Tensor,
+        safe_mask: torch.Tensor,
+        seed_cost: torch.Tensor,
+        joint_limit_ok: torch.Tensor,
+        self_collision: torch.Tensor,
+        world_collision: torch.Tensor,
+        planner_raw_success: torch.Tensor | None = None,
+        planner_raw_feasible: torch.Tensor | None = None,
+        planner_raw_interpolated_feasible: torch.Tensor | None = None,
+        planner_raw_converged: torch.Tensor | None = None,
+        planner_constraint_diagnostics: dict[str, torch.Tensor] | None = None,
+    ) -> list[str]:
+        return compute_postplanning_status(
+            planner_success=planner_success,
+            safe_mask=safe_mask,
+            seed_cost=seed_cost,
+            joint_limit_ok=joint_limit_ok,
+            self_collision=self_collision,
+            world_collision=world_collision,
+            planner_raw_success=planner_raw_success,
+            planner_raw_feasible=planner_raw_feasible,
+            planner_raw_interpolated_feasible=planner_raw_interpolated_feasible,
+            planner_raw_converged=planner_raw_converged,
+            planner_constraint_diagnostics=planner_constraint_diagnostics,
+        )
+
+    def reset_robot_state() -> None:
+        nonlocal current_q
+        clear_trajectory()
+        current_q = initial_robot_q.copy()
+        viser_urdf.update_cfg(current_q)
+        collision_robot_urdf.update_cfg(current_q)
+        update_rejected_trajectory_collision_visual(None)
+        set_status("Status: robot reset to initial configuration", "#16a34a")
+
+    def invalidate_candidate_preview_cache() -> None:
+        clear_candidate_preview_handles()
+        preview_state["candidate_preview_entries"].clear()
+        preview_state["candidate_preview_index"] = -1
+        preview_state["object_T_world_np"] = None
+        preview_state["canonical_object_T_world_np"] = None
+        preview_state["pcd_enc"] = None
+        update_candidate_navigation_controls()
+        clear_trajectory()
+        set_estimated_success_rate(None)
+        reset_planning_report()
+
+    def add_planning_report_hand_overlay(
+        *,
+        root_name: str,
+        palm_T_world: np.ndarray,
+        q_hand: np.ndarray,
+        mesh_color_override: tuple[int, int, int, int],
+    ) -> object:
+        hand_base_T_world = palm_T_world @ np.linalg.inv(hand_visual_base_T_palm)
+        root_frame = server.scene.add_frame(root_name, show_axes=False)
+        root_frame.position = tuple(float(v) for v in hand_base_T_world[:3, 3])
+        root_frame.wxyz = tuple(float(v) for v in trimesh.transformations.quaternion_from_matrix(hand_base_T_world))
+        hand_vis = ViserUrdf(
+            server,
+            urdf_or_path=load_visual_urdf(hand_urdf_path),
+            root_node_name=root_name,
+            load_meshes=True,
+            load_collision_meshes=False,
+            mesh_color_override=mesh_color_override,
+        )
+        hand_vis.update_cfg(q_hand)
+        return root_frame
+
+    def show_planning_report_row_pair(stage: str, rank: int) -> None:
+        if stage not in {"before", "after"}:
+            raise ValueError(f"Unsupported planning report stage: {stage}")
+        rows = planning_report_state[f"{stage}_rows"]
+        if rank < 0 or rank >= len(rows):
+            set_status(f"Status: no {stage} planning report row {rank + 1} available", "#ca8a04")
+            return
+
+        clear_candidate_preview_handles()
+        clear_collision_step_visualization()
+        row = rows[rank]
+        candidate_id = int(row["candidate_id"])
+        before_palm_T_world = np.asarray(row["before_palm_T_world"], dtype=np.float32)
+        before_hand_q = np.asarray(row["before_hand_q"], dtype=np.float32)
+        status_reason = str(row["status_reason"])
+        clear_planning_report_handles()
+        selection_handles = [
+            add_planning_report_hand_overlay(
+                root_name=f"{planning_report_root_name}/before",
+                palm_T_world=before_palm_T_world,
+                q_hand=before_hand_q,
+                mesh_color_override=(64, 156, 255, 90),
+            )
+        ]
+        if bool(row["after_available"]):
+            selection_handles.append(
+                add_planning_report_hand_overlay(
+                    root_name=f"{planning_report_root_name}/after",
+                    palm_T_world=np.asarray(row["after_palm_T_world"], dtype=np.float32),
+                    q_hand=np.asarray(row["after_hand_q"], dtype=np.float32),
+                    mesh_color_override=(255, 159, 64, 90),
+                )
+            )
+            set_status(
+                f"Status: showing candidate {candidate_id} target (blue) and final pose (orange) | {status_reason}",
+                "#16a34a",
+            )
+        else:
+            set_status(
+                f"Status: showing candidate {candidate_id} target only | {status_reason}",
+                "#ca8a04",
+            )
+        planning_report_state["selection_handles"] = selection_handles
+
+    def play_rejected_report_row_trajectory(rank: int) -> None:
+        rows = planning_report_state["before_rows"]
+        if rank < 0 or rank >= len(rows):
+            set_status(f"Status: no rejected planning report row {rank + 1} available", "#ca8a04")
+            return
+
+        row = rows[rank]
+        rejected_q_traj = row.get("rejected_q_traj")
+        if rejected_q_traj is None:
+            set_status(
+                f"Status: candidate {int(row['candidate_id'])} has no rejected trajectory to replay",
+                "#ca8a04",
+            )
+            return
+
+        show_planning_report_row_pair("before", rank)
+        first_world_collision_step = int(row["rejected_first_collision_step"])
+        rejected_self_collision = bool(row.get("rejected_self_collision", False))
+        rejected_world_collision = bool(row.get("rejected_world_collision", False))
+        rejected_planner_success = bool(row.get("rejected_planner_success", False))
+        rejected_joint_limit_ok = bool(row.get("rejected_joint_limit_ok", True))
+        collision_source = str(row.get("rejected_collision_source", "yaml"))
+        first_collision_step = first_world_collision_step
+        active_self_pair_count = 0
+        self_collision_links: list[str] = []
+        if rejected_self_collision:
+            self_collision_step, active_self_pair_count, self_collision_links = compute_first_self_collision_step(
+                np.asarray(rejected_q_traj, dtype=np.float32)
+            )
+            if self_collision_step >= 0 and (first_collision_step < 0 or self_collision_step <= first_collision_step):
+                first_collision_step = self_collision_step
+                collision_source = "self"
+        set_trajectory(
+            np.asarray(rejected_q_traj, dtype=np.float32),
+            rejected_first_collision_step=first_collision_step,
+            rejected_collision_source=collision_source,
+            highlight_collision_step=True,
+        )
+        collision_summary = ""
+        if collision_source == "self" and first_collision_step >= 0:
+            links_text = ", ".join(self_collision_links) if self_collision_links else "unknown links"
+            collision_summary = f"self collision; links={links_text}"
+        elif first_collision_step >= 0:
+            collision_summary = f"world collision ({collision_source})"
+        trajectory_state["rejected_collision_summary"] = collision_summary
+        trajectory_state["stop_at_rejected_collision_step"] = first_collision_step >= 0
+        play_trajectory()
+        if collision_source == "self" and first_collision_step >= 0:
+            links_text = ", ".join(self_collision_links) if self_collision_links else "unknown links"
+            set_status(
+                f"Status: replaying rejected trajectory for candidate {int(row['candidate_id'])}; "
+                f"first self-collision step={first_collision_step} "
+                f"(active self-collision constraints={active_self_pair_count}; links={links_text}) | "
+                f"planner_success={rejected_planner_success} joint_limit_ok={rejected_joint_limit_ok} "
+                f"world_collision={rejected_world_collision} self_collision={rejected_self_collision}",
+                "#dc2626",
+            )
+        elif first_collision_step >= 0:
+            set_status(
+                f"Status: replaying rejected trajectory for candidate {int(row['candidate_id'])}; "
+                f"first world-collision step={first_collision_step} ({collision_source}) | {row['status_reason']}",
+                "#dc2626",
+            )
+        elif rejected_self_collision:
+            set_status(
+                f"Status: replaying rejected trajectory for candidate {int(row['candidate_id'])}; "
+                "self-collision was reported but no first self-collision step could be recovered",
+                "#dc2626",
+            )
+        else:
+            set_status(
+                f"Status: replaying rejected trajectory for candidate {int(row['candidate_id'])}; "
+                f"no collision step was flagged | {row['status_reason']}",
+                "#ca8a04",
+            )
+
+    def jump_to_rejected_collision_step() -> None:
+        first_collision_step = trajectory_state["rejected_first_collision_step"]
+        if first_collision_step is None or int(first_collision_step) < 0:
+            set_status("Status: no detected collision step is available", "#ca8a04")
+            return
+        trajectory_state["stop_playback"] = True
+        trajectory_state["stop_at_rejected_collision_step"] = False
+        gui_play_trajectory.disabled = False
+        gui_stop_trajectory.disabled = True
+        update_trajectory_step(first_collision_step)
+        collision_summary = str(trajectory_state.get("rejected_collision_summary", "")).strip()
+        set_status(
+            f"Status: jumped to detected collision step {int(first_collision_step)}"
+            f"{f' ({collision_summary})' if collision_summary else ''}",
+            "#dc2626",
+        )
+
+    def play_after_report_row_trajectory(rank: int) -> None:
+        rows = planning_report_state["after_rows"]
+        if rank < 0 or rank >= len(rows):
+            set_status(f"Status: no planned planning report row {rank + 1} available", "#ca8a04")
+            return
+
+        row = rows[rank]
+        planned_q_traj = row.get("planned_q_traj")
+        if planned_q_traj is None:
+            set_status(
+                f"Status: candidate {int(row['candidate_id'])} has no planned trajectory to replay",
+                "#ca8a04",
+            )
+            return
+
+        show_planning_report_row_pair("after", rank)
+        set_trajectory(np.asarray(planned_q_traj, dtype=np.float32))
+        play_trajectory()
+        set_status(
+            f"Status: replaying planned trajectory for candidate {int(row['candidate_id'])}",
+            "#16a34a",
+        )
+
+    def show_candidate_preview(index: int | None = None, step: int | None = None) -> None:
+        entries = preview_state["candidate_preview_entries"]
+        if not entries:
+            set_status("Status: no candidate grasps loaded", "#dc2626")
+            print("[preview] no candidate grasps available yet")
+            return
+        if preview_state["object_T_world_np"] is None:
+            set_status("Status: object pose not set yet", "#dc2626")
+            print("[preview] object pose not set yet")
+            return
+
+        if index is not None:
+            preview_state["candidate_preview_index"] = int(np.clip(index, 0, len(entries) - 1))
+        elif step is not None:
+            preview_state["candidate_preview_index"] = (preview_state["candidate_preview_index"] + step) % len(entries)
+        elif preview_state["candidate_preview_index"] < 0:
+            preview_state["candidate_preview_index"] = 0
+        entry = entries[preview_state["candidate_preview_index"]]
+
+        clear_candidate_preview_handles()
+
+        palm_T_world = entry["palm_T_world"]
+        q_preview = entry["q_preview"]
+        collided = bool(entry["collided"])
+        idx = int(entry["idx"])
+        hand_base_T_world = palm_T_world @ np.linalg.inv(hand_visual_base_T_palm)
+
+        root_frame = server.scene.add_frame(preview_root_name, show_axes=False)
+        root_frame.position = tuple(float(v) for v in hand_base_T_world[:3, 3])
+        root_frame.wxyz = tuple(float(v) for v in trimesh.transformations.quaternion_from_matrix(hand_base_T_world))
+
+        mesh_color_override = (255, 80, 80, 70) if collided else (210, 210, 210, 35)
+        hand_vis = ViserUrdf(
+            server,
+            urdf_or_path=load_visual_urdf(hand_urdf_path),
+            root_node_name=preview_root_name,
+            load_meshes=True,
+            load_collision_meshes=False,
+            mesh_color_override=mesh_color_override,
+        )
+        hand_vis.update_cfg(q_preview)
+
+        server._candidate_grasp_preview_handles = [root_frame]
+        update_candidate_navigation_controls()
+
+        status_color = "#dc2626" if collided else "#16a34a"
+        set_status(
+            f"Status: showing grasp {idx}/{len(entries)} | collision={collided}",
+            status_color,
+        )
+        print(f"[preview] showing candidate {idx}/{len(entries)} collision={collided}")
+
+    def matrix_to_xyz_xyzw(transform: np.ndarray) -> np.ndarray:
+        wxyz = trimesh.transformations.quaternion_from_matrix(transform)
+        return np.concatenate([transform[:3, 3], wxyz[[1, 2, 3, 0]]]).astype(np.float32)
+
+    def candidate_entries_in_collision(entries: list[dict[str, object]]) -> np.ndarray:
+        if not entries:
+            return np.zeros((0,), dtype=bool)
+        if preview_state["object_T_world_np"] is None:
+            raise RuntimeError("Object pose missing; regenerate candidates before collision filtering")
+        collision_validator = build_fresh_hand_collision_validator(preview_state["object_T_world_np"])
+        q_hand = torch.tensor(
+            np.stack([entry["q_preview"] for entry in entries], axis=0),
+            dtype=torch.float32,
+        )
+        palm_T_world = torch.tensor(
+            np.stack([entry["palm_T_world"] for entry in entries], axis=0),
+            dtype=torch.float32,
+        )
+        return collision_validator.hand_env_in_collision_batch(q_hand, palm_T_world).detach().cpu().numpy()
+
+    def evaluate_entry_success_rates(
+        entries: list[dict[str, object]],
+        *,
+        palm_T_world_np: np.ndarray | None = None,
+        hand_q_np: np.ndarray | None = None,
+    ) -> np.ndarray:
+        if not entries:
+            return np.zeros((0,), dtype=np.float32)
+        if preview_state["pcd_enc"] is None or preview_state["canonical_object_T_world_np"] is None:
+            raise RuntimeError("Candidate context missing; regenerate candidates before evaluation")
+        palm_T_object_np, hand_q_np, grasp_q_np = build_evaluator_inputs(
+            entries,
+            canonical_object_T_world_np=preview_state["canonical_object_T_world_np"],
+            palm_T_world_np=palm_T_world_np,
+            hand_q_np=hand_q_np,
+        )
+
+        outputs = score_grasp_candidates(
+            evaluator,
+            preview_state["pcd_enc"],
+            palm_T_object_np,
+            hand_q_np,
+            grasp_q_np,
+            device=device,
+            dtype=dtype,
+        )
+        return outputs.detach().cpu().numpy().astype(np.float32)
+
+    def clamp_to_joint_limits(q: torch.Tensor, margin: float = 0.02) -> torch.Tensor:
+        lower = motion_planner.pos_limits[0].to(device=q.device, dtype=q.dtype) + margin
+        upper = motion_planner.pos_limits[1].to(device=q.device, dtype=q.dtype) - margin
+        return torch.minimum(torch.maximum(q, lower.unsqueeze(0)), upper.unsqueeze(0))
+
+    def summarize_self_collision_at_step(q_traj: np.ndarray, step_idx: int) -> tuple[int, list[str]]:
+        q_traj_t = torch.as_tensor(q_traj, dtype=dtype, device=device)
+        if q_traj_t.ndim == 1:
+            q_traj_t = q_traj_t.unsqueeze(0)
+        if q_traj_t.ndim == 2:
+            q_traj_t = q_traj_t.unsqueeze(0)
+        assert q_traj_t.ndim == 3, q_traj_t.shape
+
+        checker = motion_planner._build_fresh_full_collision_checker()
+        batch, horizon = q_traj_t.shape[:2]
+        checker.setup_batch_tensors(batch, horizon)
+        env_query_idx = torch.arange(batch, dtype=torch.int32, device=q_traj_t.device) if motion_planner.multi_env else None
+        kin_state = checker.kinematics.compute_kinematics(
+            JointState.from_position(q_traj_t, joint_names=motion_planner.j_names),
+            idxs_env=env_query_idx,
+        )
+        spheres = kin_state.robot_spheres.view(batch, horizon, -1, 4)
+        self_collision = checker.get_self_collision(spheres)
+        step_slice = self_collision[0, int(step_idx)] > 0
+        if step_slice.ndim == 0:
+            involved_sphere_mask = step_slice.view(1)
+        elif step_slice.ndim == 1:
+            involved_sphere_mask = step_slice
+        else:
+            involved_sphere_mask = torch.any(step_slice, dim=tuple(range(1, step_slice.ndim)))
+            if step_slice.shape[0] == step_slice.shape[1]:
+                involved_sphere_mask = torch.logical_or(involved_sphere_mask, torch.any(step_slice, dim=0))
+        involved_indices = torch.nonzero(involved_sphere_mask, as_tuple=False).flatten().tolist()
+        involved_links = sorted(
+            {
+                collision_sphere_index_to_link[idx]
+                for idx in involved_indices
+                if 0 <= int(idx) < len(collision_sphere_index_to_link)
+            }
+        )
+        active_pair_count = int(torch.count_nonzero(step_slice).item())
+        return active_pair_count, involved_links
+
+    def compute_first_self_collision_step(q_traj: np.ndarray) -> tuple[int, int, list[str]]:
+        q_traj_t = torch.as_tensor(q_traj, dtype=dtype, device=device)
+        if q_traj_t.ndim == 1:
+            q_traj_t = q_traj_t.unsqueeze(0)
+        if q_traj_t.ndim == 2:
+            q_traj_t = q_traj_t.unsqueeze(0)
+        assert q_traj_t.ndim == 3, q_traj_t.shape
+
+        checker = motion_planner._build_fresh_full_collision_checker()
+        batch, horizon = q_traj_t.shape[:2]
+        checker.setup_batch_tensors(batch, horizon)
+        env_query_idx = torch.arange(batch, dtype=torch.int32, device=q_traj_t.device) if motion_planner.multi_env else None
+        kin_state = checker.kinematics.compute_kinematics(
+            JointState.from_position(q_traj_t, joint_names=motion_planner.j_names),
+            idxs_env=env_query_idx,
+        )
+        spheres = kin_state.robot_spheres.view(batch, horizon, -1, 4)
+        self_collision = checker.get_self_collision(spheres)
+        step_reduce_dims = tuple(range(2, self_collision.ndim))
+        self_collision_steps = torch.any(self_collision > 0, dim=step_reduce_dims)[0].detach().cpu().numpy().astype(bool)
+        first_collision_step = compute_first_collision_step(self_collision_steps)
+        if first_collision_step < 0:
+            return -1, 0, []
+        active_pair_count, involved_links = summarize_self_collision_at_step(q_traj, first_collision_step)
+        return first_collision_step, active_pair_count, involved_links
+
+    def update_trajectory_step(index: int) -> None:
+        nonlocal current_q
+        q_traj = trajectory_state["q"]
+        if q_traj is None or len(q_traj) == 0:
+            return
+        step_idx = int(np.clip(index, 0, len(q_traj) - 1))
+        current_q = q_traj[step_idx].copy()
+        viser_urdf.update_cfg(current_q)
+        collision_robot_urdf.update_cfg(current_q)
+        update_rejected_trajectory_collision_visual(step_idx)
+        update_collision_step_visualization(step_idx)
+        set_trajectory_slider_value(step_idx)
+
+    def set_trajectory(
+        q_traj: np.ndarray,
+        *,
+        rejected_first_collision_step: int | None = None,
+        rejected_collision_source: str = "yaml",
+        highlight_collision_step: bool = False,
+    ) -> None:
+        trajectory_state["q"] = np.asarray(q_traj, dtype=np.float32)
+        trajectory_state["stop_playback"] = True
+        trajectory_state["rejected_first_collision_step"] = (
+            None if rejected_first_collision_step is None else int(rejected_first_collision_step)
+        )
+        trajectory_state["rejected_collision_source"] = str(rejected_collision_source)
+        trajectory_state["rejected_collision_summary"] = ""
+        trajectory_state["stop_at_rejected_collision_step"] = False
+        trajectory_state["highlight_rejected_collision"] = bool(
+            highlight_collision_step
+            and rejected_first_collision_step is not None
+            and int(rejected_first_collision_step) >= 0
+        )
+        trajectory_state["jump_to_collision_step_available"] = bool(
+            rejected_first_collision_step is not None and int(rejected_first_collision_step) >= 0
+        )
+        last_step = max(0, len(trajectory_state["q"]) - 1)
+        configure_trajectory_slider(last_step=last_step, disabled=(last_step == 0))
+        update_jump_to_collision_button()
+        gui_play_trajectory.disabled = last_step == 0
+        gui_stop_trajectory.disabled = True
+        update_trajectory_step(0)
+
+    def play_trajectory() -> None:
+        q_traj = trajectory_state["q"]
+        if q_traj is None or len(q_traj) == 0:
+            set_status("Status: compute a trajectory first", "#ca8a04")
+            return
+
+        existing_thread = trajectory_state["play_thread"]
+        if existing_thread is not None and existing_thread.is_alive():
+            return
+
+        trajectory_state["stop_playback"] = False
+        gui_play_trajectory.disabled = True
+        gui_stop_trajectory.disabled = False
+
+        def _worker() -> None:
+            start_idx = int(np.clip(round(float(gui_trajectory_step.value)), 0, len(q_traj) - 1))
+            stop_at_collision_step = bool(trajectory_state["stop_at_rejected_collision_step"])
+            rejected_collision_step = trajectory_state["rejected_first_collision_step"]
+            for step_idx in range(start_idx, len(q_traj)):
+                if trajectory_state["stop_playback"]:
+                    break
+                update_trajectory_step(step_idx)
+                if (
+                    stop_at_collision_step
+                    and rejected_collision_step is not None
+                    and int(rejected_collision_step) >= 0
+                    and step_idx >= int(rejected_collision_step)
+                ):
+                    trajectory_state["stop_playback"] = True
+                    collision_summary = str(trajectory_state.get("rejected_collision_summary", "")).strip()
+                    set_status(
+                        f"Status: jumped to detected collision step {int(rejected_collision_step)}"
+                        f"{f' ({collision_summary})' if collision_summary else ''}",
+                        "#dc2626",
+                    )
+                    break
+                time.sleep(1.0 / 30.0)
+            trajectory_state["stop_at_rejected_collision_step"] = False
+            gui_play_trajectory.disabled = False
+            gui_stop_trajectory.disabled = True
+
+        trajectory_state["play_thread"] = threading.Thread(target=_worker, daemon=True)
+        trajectory_state["play_thread"].start()
+
+    def freeze_hand_trajectory(q_traj: torch.Tensor, preshape_q: torch.Tensor) -> torch.Tensor:
+        q_fixed = q_traj.to(device=device, dtype=dtype).clone()
+        q_fixed[:, 7:] = preshape_q.to(device=device, dtype=dtype).unsqueeze(0)
+        return q_fixed
+
+    def build_fresh_hand_collision_validator(object_T_world: np.ndarray) -> CuroboMotionPlanner:
+        validator = CuroboMotionPlanner(batch_size=trajectory_plan_batch_size)
+        validator.initialize_hand_collision_checker()
+        object_T_world = np.asarray(object_T_world, dtype=np.float32)
+        xyz = torch.tensor(object_T_world[:3, 3], dtype=torch.float32).unsqueeze(0)
+        wxyz = torch.tensor(
+            trimesh.transformations.quaternion_from_matrix(object_T_world),
+            dtype=torch.float32,
+        ).unsqueeze(0)
+        validator.update_hand_collision_world_with_mesh(
+            str(mesh_path),
+            xyz,
+            wxyz,
+            scale=args.mesh_scale,
+            **planner_table_kwargs,
+        )
+        return validator
+
+    def build_fresh_full_collision_validator(object_T_world: np.ndarray) -> CuroboMotionPlanner:
+        validator = CuroboMotionPlanner(batch_size=1)
+        object_T_world = np.asarray(object_T_world, dtype=np.float32)
+        xyz = torch.tensor(object_T_world[:3, 3], dtype=torch.float32).unsqueeze(0)
+        wxyz = torch.tensor(
+            trimesh.transformations.quaternion_from_matrix(object_T_world),
+            dtype=torch.float32,
+        ).unsqueeze(0)
+        validator.update_world_model_with_mesh(
+            str(mesh_path),
+            xyz,
+            wxyz,
+            scale=args.mesh_scale,
+            **planner_table_kwargs,
+        )
+        return validator
+
+    def sync_motion_planner_world_from_object_pose(object_T_world: np.ndarray) -> None:
+        object_T_world = np.asarray(object_T_world, dtype=np.float32)
+        xyz = torch.tensor(object_T_world[:3, 3], dtype=torch.float32).unsqueeze(0)
+        wxyz = torch.tensor(
+            trimesh.transformations.quaternion_from_matrix(object_T_world),
+            dtype=torch.float32,
+        ).unsqueeze(0)
+        motion_planner.update_world_model_with_mesh(
+            str(mesh_path),
+            xyz,
+            wxyz,
+            scale=args.mesh_scale,
+            **planner_table_kwargs,
+        )
+        motion_planner.update_hand_collision_world_with_mesh(
+            str(mesh_path),
+            xyz,
+            wxyz,
+            scale=args.mesh_scale,
+            **planner_table_kwargs,
+        )
+
+    def trajectory_has_hand_object_collision(
+        q_traj: torch.Tensor,
+        *,
+        collision_planner: CuroboMotionPlanner | None = None,
+    ) -> bool:
+        planner = motion_planner if collision_planner is None else collision_planner
+        step_collision = trajectory_hand_object_collision_flags(
+            q_traj,
+            collision_planner=planner,
+        )
+        return bool(np.any(step_collision))
+
+    def trajectory_hand_object_collision_flags(
+        q_traj: torch.Tensor,
+        *,
+        collision_planner: CuroboMotionPlanner | None = None,
+    ) -> np.ndarray:
+        q_traj_device = q_traj.to(device=device, dtype=dtype)
+        if collision_planner is None:
+            object_T_world = preview_state["object_T_world_np"]
+            if object_T_world is None:
+                raise RuntimeError("Missing object pose state for full trajectory collision replay")
+            planner = build_fresh_full_collision_validator(object_T_world)
+        else:
+            planner = collision_planner
+        step_collision = np.zeros((q_traj_device.shape[0],), dtype=bool)
+        for step_idx, q_step in enumerate(q_traj_device.detach().cpu().numpy().astype(np.float32)):
+            _, sphere_collision_np, _ = compute_yaml_collision_spheres_for_q(
+                q_step,
+                collision_planner=planner,
+                collision_sphere_kinematics_urdf=collision_sphere_kinematics_urdf,
+                yaml_collision_spheres=yaml_collision_spheres,
+                dtype=dtype,
+                device=device,
+            )
+            step_collision[step_idx] = bool(np.any(sphere_collision_np))
+        return step_collision
+
+    def dump_trajectory_debug_snapshot(
+        q_traj: np.ndarray,
+        *,
+        q_start: np.ndarray,
+        source_index: int,
+        candidate_index: int,
+        estimated_success_rate: float,
+        position_error_value: float,
+        rotation_error_value: float,
+        feasible_value: bool,
+        seed_cost_value: float,
+        joint_limit_ok_value: bool,
+        self_collision_value: bool,
+        world_collision_value: bool,
+        collision_planner: CuroboMotionPlanner | None = None,
+    ) -> None:
+        q_traj_t = torch.tensor(q_traj, dtype=dtype, device=device)
+        palm_T_world = motion_planner.get_fk(q_traj_t, as_T=True, as_np=True).astype(np.float32)
+        hand_object_collision = trajectory_hand_object_collision_flags(
+            q_traj_t,
+            collision_planner=collision_planner,
+        )
+
+        object_T_world = preview_state["object_T_world_np"]
+        canonical_object_T_world = preview_state["canonical_object_T_world_np"]
+        if object_T_world is None or canonical_object_T_world is None:
+            raise RuntimeError("Missing object pose state for trajectory debug snapshot")
+
+        np.savez(
+            DEBUG_TRAJECTORY_DUMP_PATH,
+            **build_trajectory_debug_snapshot_payload(
+                mesh_path=str(mesh_path),
+                mesh_scale=float(args.mesh_scale),
+                object_T_world=object_T_world,
+                canonical_object_T_world=canonical_object_T_world,
+                gui_target_xyz=np.asarray(gui_target_xyz.value, dtype=np.float32),
+                gui_target_rpy=np.asarray(gui_target_rpy.value, dtype=np.float32),
+                q_start=q_start,
+                q_traj=q_traj,
+                palm_T_world=palm_T_world,
+                hand_object_collision=hand_object_collision,
+                source_index=source_index,
+                candidate_index=candidate_index,
+                estimated_success_rate=estimated_success_rate,
+                position_error_value=position_error_value,
+                rotation_error_value=rotation_error_value,
+                feasible_value=feasible_value,
+                seed_cost_value=seed_cost_value,
+                joint_limit_ok_value=joint_limit_ok_value,
+                self_collision_value=self_collision_value,
+                world_collision_value=world_collision_value,
+            ),
+        )
+        print(
+            f"[debug] wrote latest trajectory snapshot to {DEBUG_TRAJECTORY_DUMP_PATH} "
+            f"(steps={q_traj.shape[0]}, hand_object_collision_steps={int(hand_object_collision.sum())})"
+        )
+
+    def dump_rejected_trajectory_debug_snapshot(
+        q_traj: np.ndarray,
+        *,
+        q_start: np.ndarray,
+        source_index: int,
+        candidate_index: int,
+        position_error_value: float,
+        rotation_error_value: float,
+        feasible_value: bool,
+        seed_cost_value: float,
+        joint_limit_ok_value: bool,
+        self_collision_value: bool,
+        world_collision_value: bool,
+        collision_planner: CuroboMotionPlanner,
+    ) -> None:
+        q_traj_t = torch.tensor(q_traj, dtype=dtype, device=device)
+        palm_T_world = motion_planner.get_fk(q_traj_t, as_T=True, as_np=True).astype(np.float32)
+        hand_object_collision = trajectory_hand_object_collision_flags(
+            q_traj_t,
+            collision_planner=collision_planner,
+        )
+        first_collision_step = compute_first_collision_step(hand_object_collision)
+
+        object_T_world = preview_state["object_T_world_np"]
+        canonical_object_T_world = preview_state["canonical_object_T_world_np"]
+        if object_T_world is None or canonical_object_T_world is None:
+            raise RuntimeError("Missing object pose state for rejected trajectory debug snapshot")
+
+        np.savez(
+            REJECTED_TRAJECTORY_DUMP_PATH,
+            **build_rejected_trajectory_debug_snapshot_payload(
+                mesh_path=str(mesh_path),
+                mesh_scale=float(args.mesh_scale),
+                object_T_world=object_T_world,
+                canonical_object_T_world=canonical_object_T_world,
+                gui_target_xyz=np.asarray(gui_target_xyz.value, dtype=np.float32),
+                gui_target_rpy=np.asarray(gui_target_rpy.value, dtype=np.float32),
+                q_start=q_start,
+                q_traj=q_traj,
+                palm_T_world=palm_T_world,
+                hand_object_collision=hand_object_collision,
+                source_index=source_index,
+                candidate_index=candidate_index,
+                position_error_value=position_error_value,
+                rotation_error_value=rotation_error_value,
+                feasible_value=feasible_value,
+                seed_cost_value=seed_cost_value,
+                joint_limit_ok_value=joint_limit_ok_value,
+                self_collision_value=self_collision_value,
+                world_collision_value=world_collision_value,
+            ),
+        )
+        print(
+            f"[debug] wrote rejected trajectory snapshot to {REJECTED_TRAJECTORY_DUMP_PATH} "
+            f"(steps={q_traj.shape[0]}, first_collision_step={first_collision_step}, "
+            f"hand_object_collision_steps={int(hand_object_collision.sum())})"
+        )
+
+    def dump_rejected_trajectory_summary_snapshot(
+        summaries: list[dict[str, object]],
+    ) -> None:
+        object_T_world = preview_state["object_T_world_np"]
+        canonical_object_T_world = preview_state["canonical_object_T_world_np"]
+        if object_T_world is None or canonical_object_T_world is None:
+            raise RuntimeError("Missing object pose state for rejected trajectory summary snapshot")
+        if not summaries:
+            raise RuntimeError("Rejected trajectory summary snapshot requires at least one summary")
+
+        np.savez(
+            REJECTED_TRAJECTORY_SUMMARY_DUMP_PATH,
+            **build_rejected_trajectory_summary_snapshot_payload(
+                mesh_path=str(mesh_path),
+                mesh_scale=float(args.mesh_scale),
+                object_T_world=object_T_world,
+                canonical_object_T_world=canonical_object_T_world,
+                gui_target_xyz=np.asarray(gui_target_xyz.value, dtype=np.float32),
+                gui_target_rpy=np.asarray(gui_target_rpy.value, dtype=np.float32),
+                summaries=summaries,
+            ),
+        )
+        print(
+            f"[debug] wrote rejected trajectory summary to {REJECTED_TRAJECTORY_SUMMARY_DUMP_PATH} "
+            f"(count={len(summaries)})"
+        )
+
+    def dump_compute_grasp_attempt_snapshot(
+        *,
+        entries_to_plan: list[dict[str, object]],
+        q_start: torch.Tensor,
+        target_palm_xyz_xyzw: torch.Tensor,
+        target_preshape_q: torch.Tensor,
+        success: torch.Tensor,
+        diagnostics: dict[str, torch.Tensor],
+        successful_source_indices: torch.Tensor,
+    ) -> None:
+        object_T_world = preview_state["object_T_world_np"]
+        canonical_object_T_world = preview_state["canonical_object_T_world_np"]
+        if object_T_world is None or canonical_object_T_world is None:
+            raise RuntimeError("Missing object pose state for compute grasp attempt snapshot")
+
+        snapshot_payload = build_compute_grasp_attempt_snapshot_payload(
+            mesh_path=str(mesh_path),
+            mesh_scale=float(args.mesh_scale),
+            object_T_world=object_T_world,
+            canonical_object_T_world=canonical_object_T_world,
+            gui_target_xyz=np.asarray(gui_target_xyz.value, dtype=np.float32),
+            gui_target_rpy=np.asarray(gui_target_rpy.value, dtype=np.float32),
+            entries_to_plan=entries_to_plan,
+            q_start=q_start,
+            target_palm_xyz_xyzw=target_palm_xyz_xyzw,
+            target_preshape_q=target_preshape_q,
+            success=success,
+            diagnostics=diagnostics,
+            successful_source_indices=successful_source_indices,
+        )
+        np.savez(PLAN_ATTEMPT_DUMP_PATH, **snapshot_payload)
+        print(
+            f"[debug] wrote compute grasp attempt snapshot to {PLAN_ATTEMPT_DUMP_PATH} "
+            f"(candidates={len(entries_to_plan)}, success_count={int(torch.sum(success).item())})"
+        )
+
+    def safe_trajectory_candidate_mask(
+        position_error: torch.Tensor,
+        seed_cost: torch.Tensor,
+        joint_limit_ok: torch.Tensor,
+        self_collision: torch.Tensor,
+        world_collision: torch.Tensor,
+    ) -> torch.Tensor:
+        return compute_safe_trajectory_candidate_mask(
+            position_error,
+            seed_cost,
+            joint_limit_ok,
+            self_collision,
+            world_collision,
+            seed_cost_penalty_threshold=seed_cost_penalty_threshold,
+        )
+
+    def plan_trajectories_chunked(
+        target_preshape_q: torch.Tensor,
+        target_palm_xyz_xyzw: torch.Tensor,
+        q_start: torch.Tensor,
+        chunk_size: int,
+    ) -> tuple[list[torch.Tensor], list[torch.Tensor], torch.Tensor, dict[str, torch.Tensor], torch.Tensor, list[dict[str, object]]]:
+        traj_pos_all: list[torch.Tensor] = []
+        traj_vel_all: list[torch.Tensor] = []
+        success_chunks: list[torch.Tensor] = []
+        diagnostic_chunks: list[dict[str, torch.Tensor]] = []
+        world_collision_chunks: list[torch.Tensor] = []
+        successful_source_indices: list[torch.Tensor] = []
+        rejected_trajectories: list[dict[str, object]] = []
+
+        for start_idx in range(0, target_palm_xyz_xyzw.shape[0], chunk_size):
+            end_idx = min(start_idx + chunk_size, target_palm_xyz_xyzw.shape[0])
+            set_status(
+                f"Status: planning trajectories {start_idx + 1}-{end_idx}/{target_palm_xyz_xyzw.shape[0]}...",
+                "#ca8a04",
+            )
+            traj_pos, traj_vel, success, diagnostics = motion_planner.plan_trajectory(
+                target_preshape_q[start_idx:end_idx],
+                target_palm_xyz_xyzw[start_idx:end_idx],
+                q_start[start_idx:end_idx],
+                return_success_flags=True,
+                log_timing=False,
+                return_diagnostics=True,
+            )
+
+            selected_world_collision_steps = diagnostics["world_collision_steps"].detach().cpu().to(dtype=torch.bool)
+
+            chunk_outcome = finalize_chunk_plan_outcome(
+                start_idx=start_idx,
+                diagnostics=diagnostics,
+                selected_world_collision_steps=selected_world_collision_steps,
+                rejected_collision_source="curobo",
+            )
+            diagnostic_chunks.append(chunk_outcome.diagnostics_cpu)
+            world_collision_chunks.append(chunk_outcome.selected_world_collision)
+            success_chunks.append(chunk_outcome.final_success)
+            traj_pos_all.extend(chunk_outcome.accepted_traj_pos)
+            traj_vel_all.extend(chunk_outcome.accepted_traj_vel)
+            rejected_trajectories.extend(chunk_outcome.rejected_trajectories)
+            if chunk_outcome.successful_source_indices.numel() > 0:
+                successful_source_indices.append(chunk_outcome.successful_source_indices)
+
+            torch.cuda.empty_cache()
+
+        success_all = torch.cat(success_chunks, dim=0)
+        diagnostics_all = combine_chunk_diagnostics(diagnostic_chunks, world_collision_chunks)
+        if successful_source_indices:
+            source_indices = torch.cat(successful_source_indices, dim=0)
+        else:
+            source_indices = torch.zeros((0,), dtype=torch.long)
+        return traj_pos_all, traj_vel_all, success_all, diagnostics_all, source_indices, rejected_trajectories
+
+    def randomize_object_pose() -> None:
+        """Sample a new object pose on the tabletop using the data-collection workspace bounds."""
+        xy = qmc.scale(pose_sampler.random(n=1), [x_bounds[0], y_bounds[0]], [x_bounds[1], y_bounds[1]])[0]
+        yaw = float(rng.uniform(0.0, 2.0 * np.pi))
+
+        gui_target_xyz.value = (float(xy[0]), float(xy[1]), table_top_z)
+        gui_target_rpy.value = (0.0, 0.0, yaw)
+        update_mesh_pose_from_gui()
+        reset_robot_state()
+        set_status(
+            f"Status: randomized pose to ({xy[0]:.2f}, {xy[1]:.2f}, {table_top_z:.2f}), "
+            f"yaw={yaw:.2f}; robot reset to initial configuration",
+            "#16a34a",
+        )
+
+    def fk_batch(q: torch.Tensor):
+        if q.ndim == 1:
+            q = q.unsqueeze(0)
+        return motion_planner.fk(q.to(device=device, dtype=dtype), as_T=True)
+
+    def jacobian_fd(q: torch.Tensor, eps=1e-6):
+        if q.ndim == 1:
+            q = q.unsqueeze(0)
+
+        q = q.to(device=device, dtype=dtype)
+        B, N = q.shape
+
+        J = torch.zeros(B, 6, N, dtype=dtype, device=device)
+
+        T0 = fk_batch(q)
+        R0 = T0[:, :3, :3]
+        p0 = T0[:, :3, 3]
+
+        for i in range(N):
+            dq = torch.zeros_like(q)
+            dq[:, i] = eps
+
+            T1 = fk_batch(q + dq)
+            R1 = T1[:, :3, :3]
+            p1 = T1[:, :3, 3]
+
+            R_rel = torch.matmul(R0.transpose(-1, -2), R1)
+
+            trace = R_rel[:, 0, 0] + R_rel[:, 1, 1] + R_rel[:, 2, 2]
+            cos_theta = ((trace - 1.0) * 0.5).clamp(-1.0 + 1e-6, 1.0 - 1e-6)
+            theta = torch.acos(cos_theta)
+
+            vee = torch.stack(
+                [
+                    R_rel[:, 2, 1] - R_rel[:, 1, 2],
+                    R_rel[:, 0, 2] - R_rel[:, 2, 0],
+                    R_rel[:, 1, 0] - R_rel[:, 0, 1],
+                ],
+                dim=-1,
+            )
+
+            sin_theta = torch.sin(theta)
+            scale = theta / (2.0 * sin_theta).clamp_min(1e-6)
+            scale = torch.where(
+                theta < 1e-5,
+                torch.tensor(0.5, dtype=dtype, device=device),
+                scale,
+            )
+
+            w = scale.unsqueeze(-1) * vee / eps
+            dp = torch.matmul(R0.transpose(-1, -2), (p1 - p0).unsqueeze(-1)).squeeze(-1) / eps
+
+            J[:, :3, i] = dp
+            J[:, 3:, i] = w
+
+        return J
+
+    @gui_target_xyz.on_update
+    def _(_):
+        update_mesh_pose_from_gui()
+        invalidate_candidate_preview_cache()
+
+    @gui_target_rpy.on_update
+    def _(_):
+        update_mesh_pose_from_gui()
+        invalidate_candidate_preview_cache()
+
+    def current_candidates_match_object_pose() -> bool:
+        cached_object_pose = preview_state["object_T_world_np"]
+        return (
+            bool(preview_state["candidate_preview_entries"])
+            and cached_object_pose is not None
+            and np.allclose(cached_object_pose, get_target_pose_from_gui().astype(np.float32), atol=1e-6)
+        )
+
+    def ensure_collision_free_candidates_ready(show_preview: bool = True) -> bool:
+        if current_candidates_match_object_pose():
+            restore_cached_candidate_preview(
+                preview_state,
+                show_preview=show_preview,
+                show_candidate_preview=lambda index: show_candidate_preview(index=index),
+            )
+            return True
+
+        set_status("Status: generating collision-free candidates...", "#ca8a04")
+        prepare_collision_free_candidates(show_preview=show_preview)
+        return current_candidates_match_object_pose()
+
+    def prepare_collision_free_candidates(show_preview: bool = True) -> None:
+        t0 = time.perf_counter()
+        object_T_rf = torch.tensor(get_target_pose_from_gui(), dtype=torch.float32).unsqueeze(0)
+        target_position_quat_xyzw = torch_T_to_xyz_xyzw(object_T_rf)
+        b_xyz = target_position_quat_xyzw[:, :3]
+        b_xyzw = target_position_quat_xyzw[:, 3:]
+        b_wxyz = b_xyzw[:, [3, 0, 1, 2]]
+        motion_planner.update_world_model_with_mesh(
+            str(mesh_path),
+            b_xyz,
+            b_wxyz,
+            scale=args.mesh_scale,
+            **planner_table_kwargs,
+        )
+
+        object_T_np = object_T_rf[0].detach().cpu().numpy().astype(np.float32)
+        mesh_sampled_np = mesh_sampled.detach().cpu().numpy().astype(np.float32)
+        ones = np.ones((mesh_sampled_np.shape[0], 1), dtype=np.float32)
+        mesh_h = np.concatenate([mesh_sampled_np, ones], axis=1)
+        pcd_rf_np = (object_T_np @ mesh_h.T).T[:, :3].astype(np.float32)
+
+        object_encoding = estimate_object_frame_and_encode_pcd(
+            pcd_rf_np,
+            bps_basis,
+            device=device,
+            dtype=dtype,
+        )
+        est_obj_T_rf = object_encoding.object_T_world
+
+        pcd_enc_torch = object_encoding.pcd_encoding
+
+        invalidate_candidate_preview_cache()
+        preview_state["object_T_world_np"] = object_T_rf[0].detach().cpu().numpy().astype(np.float32)
+        preview_state["canonical_object_T_world_np"] = est_obj_T_rf.astype(np.float32)
+        preview_state["pcd_enc"] = pcd_enc_torch.detach()
+        motion_planner.update_hand_collision_world_with_mesh(
+            str(mesh_path),
+            b_xyz,
+            b_wxyz,
+            scale=args.mesh_scale,
+            **planner_table_kwargs,
+        )
+        collision_validator = build_fresh_hand_collision_validator(preview_state["object_T_world_np"])
+
+        free_candidate_entries: list[dict[str, object]] = []
+        attempt = 0
+        total_checked = 0
+        total_collided = 0
+        while len(free_candidate_entries) < target_collision_free_count:
+            if max_sampling_attempts > 0 and attempt >= max_sampling_attempts:
+                break
+
+            attempt += 1
+            candidates = sample_grasp_candidates(generator, pcd_enc_torch, candidate_sample_count)
+            target_preshape_q = candidates.preshape_q
+            target_grasp_q = candidates.grasp_q
+            poses_rf = transform_palm_poses_to_world(
+                candidates.palm_T_object,
+                est_obj_T_rf,
+                device=device,
+                dtype=dtype,
+            )
+
+            collided = collision_validator.hand_env_in_collision_batch(target_preshape_q, poses_rf)
+            free_mask = ~collided.detach().cpu()
+            free_indices = torch.nonzero(free_mask, as_tuple=False).flatten()
+            total_checked += int(candidate_sample_count)
+            total_collided += int(torch.sum(collided.detach().cpu()).item())
+
+            kept_this_attempt = 0
+            for output_idx in free_indices.tolist():
+                if len(free_candidate_entries) >= target_collision_free_count:
+                    break
+                entry_idx = len(free_candidate_entries)
+                free_candidate_entries.append(
+                    {
+                        "idx": entry_idx,
+                        "palm_T_world": poses_rf[output_idx].detach().cpu().numpy().astype(np.float32),
+                        "q_preview": target_preshape_q[output_idx].detach().cpu().numpy().astype(np.float32),
+                        "q_grasp": target_grasp_q[output_idx].detach().cpu().numpy().astype(np.float32),
+                        "collided": False,
+                    }
+                )
+                kept_this_attempt += 1
+
+            print(
+                f"[sampling] attempt {attempt}: kept {kept_this_attempt} free grasps; "
+                f"total free={len(free_candidate_entries)}/{target_collision_free_count}"
+            )
+
+        preview_state["candidate_preview_entries"] = free_candidate_entries
+        preview_state["candidate_preview_index"] = 0 if free_candidate_entries else -1
+        update_candidate_navigation_controls()
+        print(
+            f"Collision-free candidate summary: kept={len(free_candidate_entries)} "
+            f"checked={total_checked} collided={total_collided} attempts={attempt}"
+        )
+        if len(free_candidate_entries) >= target_collision_free_count:
+            set_status(
+                f"Status: {len(free_candidate_entries)} collision-free candidate hands loaded from {total_checked} samples.",
+                "#16a34a",
+            )
+            if show_preview:
+                show_candidate_preview(index=preview_state["candidate_preview_index"])
+        elif free_candidate_entries:
+            set_status(
+                f"Status: {len(free_candidate_entries)}/{target_collision_free_count} collision-free candidates loaded after {attempt} attempts.",
+                "#ca8a04",
+            )
+            if show_preview:
+                show_candidate_preview(index=preview_state["candidate_preview_index"])
+        else:
+            set_status(
+                f"Status: no collision-free candidates after {total_checked} samples.",
+                "#dc2626",
+            )
+        print(f"[preview] candidate generation took {time.perf_counter() - t0:.3f}s")
+
+    @gui_randomize_pose.on_click
+    def _(_):
+        randomize_object_pose()
+
+    @gui_generate_candidates.on_click
+    def _(_):
+        ensure_collision_free_candidates_ready()
+
+    @gui_prev_candidate.on_click
+    def _(_):
+        if not current_candidates_match_object_pose():
+            set_status("Status: generate candidates for the current object pose first", "#ca8a04")
+            return
+        current_index = preview_state["candidate_preview_index"]
+        show_candidate_preview(index=max(0, current_index - 1))
+
+    @gui_next_candidate.on_click
+    def _(_):
+        if not current_candidates_match_object_pose():
+            set_status("Status: generate candidates for the current object pose first", "#ca8a04")
+            return
+        entries = preview_state["candidate_preview_entries"]
+        current_index = preview_state["candidate_preview_index"]
+        show_candidate_preview(index=min(len(entries) - 1, current_index + 1))
+
+    @gui_candidate_index.on_update
+    def _(_):
+        if preview_state["syncing_candidate_slider"]:
+            return
+        if not current_candidates_match_object_pose():
+            return
+        candidate_value = float(gui_candidate_index.value)
+        if not np.isfinite(candidate_value):
+            return
+        show_candidate_preview(index=int(round(candidate_value)) - 1)
+
+    @gui_trajectory_step.on_update
+    def _(_):
+        if trajectory_state["syncing_step_slider"]:
+            return
+        step_value = float(gui_trajectory_step.value)
+        if not np.isfinite(step_value):
+            return
+        update_trajectory_step(int(round(step_value)))
+
+    @gui_play_trajectory.on_click
+    def _(_):
+        play_trajectory()
+
+    @gui_jump_to_collision_step.on_click
+    def _(_):
+        jump_to_rejected_collision_step()
+
+    @gui_stop_trajectory.on_click
+    def _(_):
+        trajectory_state["stop_playback"] = True
+
+    for rank in range(TOP_RANK_COUNT):
+        @gui_before_rank_buttons[rank].on_click
+        def _(_, rank: int = rank):
+            show_planning_report_row_pair("before", rank)
+
+    for rank in range(TOP_RANK_COUNT):
+        @gui_after_rank_buttons[rank].on_click
+        def _(_, rank: int = rank):
+            show_planning_report_row_pair("after", rank)
+
+    for rank in range(TOP_RANK_COUNT):
+        @gui_after_trajectory_rank_buttons[rank].on_click
+        def _(_, rank: int = rank):
+            play_after_report_row_trajectory(rank)
+
+    for rank in range(TOP_RANK_COUNT):
+        @gui_rejected_rank_buttons[rank].on_click
+        def _(_, rank: int = rank):
+            play_rejected_report_row_trajectory(rank)
+
+    @gui_run_ik.on_click
+    def _(_):
+        nonlocal current_q
+        if not ensure_collision_free_candidates_ready(show_preview=False):
+            set_status("Status: failed to generate candidate hands for the current object pose", "#dc2626")
+            return
+
+        entries = preview_state["candidate_preview_entries"]
+        if not entries:
+            set_status("Status: no candidate hands available for trajectory planning", "#dc2626")
+            return
+
+        if preview_state["object_T_world_np"] is None:
+            set_status("Status: missing object pose for trajectory planning", "#dc2626")
+            return
+
+        sync_motion_planner_world_from_object_pose(preview_state["object_T_world_np"])
+
+        collision_mask = candidate_entries_in_collision(entries)
+        entries_to_plan = filter_entries_by_collision_mask(entries, collision_mask)
+        if not entries_to_plan:
+            set_status("Status: all cached candidates are now in collision; regenerate candidates", "#dc2626")
+            return
+        success_rates_before_planning = evaluate_entry_success_rates(entries_to_plan)
+
+        for entry in entries_to_plan:
+            entry["palm_xyz_xyzw"] = matrix_to_xyz_xyzw(entry["palm_T_world"])
+        target_palm_xyz_xyzw_np, target_preshape_q_np, q_start_np = build_planning_arrays(entries_to_plan, current_q)
+        target_palm_xyz_xyzw = torch.tensor(target_palm_xyz_xyzw_np, dtype=dtype, device=device)
+        target_preshape_q = torch.tensor(target_preshape_q_np, dtype=dtype, device=device)
+        q_start = torch.tensor(q_start_np, dtype=dtype, device=device)
+        q_start = clamp_to_joint_limits(q_start)
+
+        set_status(f"Status: planning trajectories to {len(entries_to_plan)} collision-free grasps...", "#ca8a04")
+        gui_run_ik.disabled = True
+        clear_trajectory()
+        clear_candidate_preview_handles()
+
+        try:
+            (
+                traj_pos_list,
+                traj_vel_list,
+                success,
+                diagnostics,
+                successful_source_indices,
+                rejected_trajectories,
+            ) = plan_trajectories_chunked(
+                target_preshape_q,
+                target_palm_xyz_xyzw,
+                q_start,
+                trajectory_plan_batch_size,
+            )
+
+            success = torch.as_tensor(success, dtype=torch.bool, device=device)
+            dump_compute_grasp_attempt_snapshot(
+                entries_to_plan=entries_to_plan,
+                q_start=q_start,
+                target_palm_xyz_xyzw=target_palm_xyz_xyzw,
+                target_preshape_q=target_preshape_q,
+                success=success,
+                diagnostics=diagnostics,
+                successful_source_indices=successful_source_indices,
+            )
+            position_error = diagnostics["position_error"].detach().cpu()
+            rotation_error = diagnostics["rotation_error"].detach().cpu()
+            feasible = diagnostics["feasible"].detach().cpu()
+            seed_cost = diagnostics["seed_cost"].detach().cpu()
+            joint_limit_ok = diagnostics["joint_limit_ok"].detach().cpu()
+            self_collision = diagnostics["self_collision"].detach().cpu()
+            world_collision = diagnostics["world_collision"].detach().cpu()
+            planner_raw_success = diagnostics["planner_raw_success"].detach().cpu()
+            planner_raw_feasible = diagnostics.get("planner_raw_feasible")
+            planner_raw_interpolated_feasible = diagnostics.get("planner_raw_interpolated_feasible")
+            planner_raw_converged = diagnostics.get("planner_raw_converged")
+            planner_constraint_diagnostics = {
+                key: value.detach().cpu()
+                for key, value in diagnostics.items()
+                if key.startswith("planner_constraint_max_") or key.startswith("planner_interpolated_constraint_max_")
+            }
+
+            safe_mask = safe_trajectory_candidate_mask(
+                position_error,
+                seed_cost,
+                joint_limit_ok,
+                self_collision,
+                world_collision,
+            )
+            planned_trajectory_candidates = build_planned_trajectory_candidates(
+                successful_source_indices=successful_source_indices,
+                safe_mask=safe_mask,
+                traj_pos_list=traj_pos_list,
+            )
+            before_statuses = summarize_postplanning_status(
+                planner_success=success,
+                safe_mask=safe_mask,
+                seed_cost=seed_cost,
+                joint_limit_ok=joint_limit_ok,
+                self_collision=self_collision,
+                world_collision=world_collision,
+                planner_raw_success=planner_raw_success,
+                planner_raw_feasible=planner_raw_feasible,
+                planner_raw_interpolated_feasible=planner_raw_interpolated_feasible,
+                planner_raw_converged=planner_raw_converged,
+                planner_constraint_diagnostics=planner_constraint_diagnostics,
+            )
+            before_status_lookup = build_before_status_lookup(entries_to_plan, before_statuses)
+            rejected_trajectory_lookup = build_rejected_trajectory_lookup(entries_to_plan, rejected_trajectories)
+
+            report = build_before_after_planning_report(
+                before_entries=entries_to_plan,
+                before_success_rates=success_rates_before_planning,
+                before_position_errors=position_error.numpy(),
+                before_rotation_errors=rotation_error.numpy(),
+                after_entries=[
+                    entries_to_plan[int(candidate["source_index"])]
+                    for candidate in planned_trajectory_candidates
+                ],
+                after_success_rates=np.zeros((len(planned_trajectory_candidates),), dtype=np.float32),
+                after_palm_T_world=np.stack(
+                    [
+                        motion_planner.get_fk(
+                            freeze_hand_trajectory(
+                                candidate["traj_pos"],
+                                target_preshape_q[int(candidate["source_index"])],
+                            )[-1].to(device=device, dtype=dtype).unsqueeze(0),
+                            as_T=True,
+                            as_np=True,
+                        )[0]
+                        for candidate in planned_trajectory_candidates
+                    ],
+                    axis=0,
+                ).astype(np.float32) if planned_trajectory_candidates else np.zeros((0, 4, 4), dtype=np.float32),
+                before_status_lookup=before_status_lookup,
+                top_n=TOP_RANK_COUNT,
+            )
+
+            if not planned_trajectory_candidates:
+                set_planning_report(
+                    report.before_html,
+                    report.after_html,
+                    before_rows=build_before_planning_report_rows(
+                        report.before_rows,
+                        entries_to_plan,
+                        rejected_trajectory_lookup,
+                    ),
+                    after_rows=[],
+                )
+                print(
+                    report.text
+                )
+                print(
+                    f"[trajectory] planned {int(torch.sum(success).item())}/{len(entries_to_plan)} grasps, "
+                    f"but none met display criteria "
+                    f"(collision-free, joint-valid, seed_cost<{seed_cost_penalty_threshold:g})"
+                )
+                set_status(
+                    f"Status: {int(torch.sum(success).item())}/{len(entries_to_plan)} trajectories found, "
+                    "but none were safe enough to score",
+                    "#dc2626",
+                )
+                return
+
+            if preview_state["pcd_enc"] is None or preview_state["canonical_object_T_world_np"] is None:
+                raise RuntimeError("Candidate context missing; regenerate candidates before planning")
+
+            final_q_batch = torch.stack(
+                [
+                    freeze_hand_trajectory(
+                        candidate["traj_pos"],
+                        target_preshape_q[int(candidate["source_index"])],
+                    )[-1].to(device=device, dtype=dtype)
+                    for candidate in planned_trajectory_candidates
+                ],
+                dim=0,
+            )
+            palm_T_world_np = motion_planner.get_fk(final_q_batch, as_T=True, as_np=True)
+            planned_entries = [
+                entries_to_plan[int(candidate["source_index"])]
+                for candidate in planned_trajectory_candidates
+            ]
+            success_rates_after_planning = evaluate_entry_success_rates(
+                planned_entries,
+                palm_T_world_np=palm_T_world_np,
+                hand_q_np=final_q_batch[:, 7:].detach().cpu().numpy().astype(np.float32),
+            )
+            report = build_before_after_planning_report(
+                before_entries=entries_to_plan,
+                before_success_rates=success_rates_before_planning,
+                before_position_errors=position_error.numpy(),
+                before_rotation_errors=rotation_error.numpy(),
+                after_entries=planned_entries,
+                after_success_rates=success_rates_after_planning,
+                after_palm_T_world=palm_T_world_np,
+                before_status_lookup=before_status_lookup,
+                after_status_lookup=build_after_status_lookup(planned_entries, before_status_lookup),
+                top_n=TOP_RANK_COUNT,
+            )
+            final_hand_q_np = final_q_batch[:, 7:].detach().cpu().numpy().astype(np.float32)
+            after_row_lookup = build_after_row_lookup(planned_entries, palm_T_world_np, final_hand_q_np)
+            planned_q_traj_np = [
+                freeze_hand_trajectory(
+                    candidate["traj_pos"],
+                    target_preshape_q[int(candidate["source_index"])],
+                ).detach().cpu().numpy().astype(np.float32)
+                for candidate in planned_trajectory_candidates
+            ]
+            set_planning_report(
+                report.before_html,
+                report.after_html,
+                before_rows=build_before_planning_report_rows(
+                    report.before_rows,
+                    entries_to_plan,
+                    rejected_trajectory_lookup,
+                    after_row_lookup,
+                ),
+                after_rows=build_after_planning_report_rows(
+                    report.after_rows,
+                    planned_entries,
+                    palm_T_world_np,
+                    final_hand_q_np,
+                    planned_q_traj_np,
+                ),
+            )
+            print(
+                report.text
+            )
+            best_candidate_list_index = best_score_index(success_rates_after_planning)
+            visualized_candidate = planned_trajectory_candidates[best_candidate_list_index]
+            visualized_source_index = int(visualized_candidate["source_index"])
+            estimated_success_rate = float(success_rates_after_planning[best_candidate_list_index])
+            q_traj = freeze_hand_trajectory(
+                visualized_candidate["traj_pos"],
+                target_preshape_q[visualized_source_index],
+            ).detach().cpu().numpy().astype(np.float32)
+
+            visualized_entry = entries_to_plan[visualized_source_index]
+            visualized_candidate_index = int(visualized_entry["idx"])
+            visualized_pos_error = float(position_error[visualized_source_index].item())
+            visualized_rot_error = float(rotation_error[visualized_source_index].item())
+            visualized_feasible = bool(feasible[visualized_source_index].item())
+            visualized_cost = float(seed_cost[visualized_source_index].item())
+            visualized_joint_limit_ok = bool(joint_limit_ok[visualized_source_index].item())
+            visualized_self_collision = bool(self_collision[visualized_source_index].item())
+            visualized_world_collision = bool(world_collision[visualized_source_index].item())
+
+            dump_trajectory_debug_snapshot(
+                q_traj,
+                q_start=q_start[visualized_source_index].detach().cpu().numpy().astype(np.float32),
+                source_index=visualized_source_index,
+                candidate_index=visualized_candidate_index,
+                estimated_success_rate=estimated_success_rate,
+                position_error_value=visualized_pos_error,
+                rotation_error_value=visualized_rot_error,
+                feasible_value=visualized_feasible,
+                seed_cost_value=visualized_cost,
+                joint_limit_ok_value=visualized_joint_limit_ok,
+                self_collision_value=visualized_self_collision,
+                world_collision_value=visualized_world_collision,
+            )
+            clear_candidate_preview_handles()
+            set_trajectory(q_traj)
+            play_trajectory()
+            set_estimated_success_rate(estimated_success_rate, "#16a34a")
+            print(
+                f"[trajectory] planned {int(torch.sum(success).item())}/{len(entries_to_plan)} grasps; "
+                f"selected={best_candidate_list_index + 1}/{len(planned_trajectory_candidates)}; "
+                f"visualizing grasp {visualized_candidate_index}; "
+                f"estimated_success_rate={estimated_success_rate:.5f} "
+                f"position_error={visualized_pos_error:.5f}m rotation_error={visualized_rot_error:.5f}rad "
+                f"feasible={visualized_feasible} seed_cost={visualized_cost:.5f} "
+                f"joint_limit_ok={visualized_joint_limit_ok} "
+                f"self_collision={visualized_self_collision} "
+                f"world_collision={visualized_world_collision} "
+                f"steps={q_traj.shape[0]}"
+            )
+            set_status(
+                f"Status: {int(torch.sum(success).item())}/{len(entries_to_plan)} trajectories found; "
+                f"showing grasp {visualized_candidate_index} "
+                f"est_success={estimated_success_rate * 100.0:.1f}%",
+                "#16a34a",
+            )
+        except Exception as e:
+            print("Trajectory planning failed:", e)
+            set_estimated_success_rate(None, "#dc2626")
+            set_status(f"Status: trajectory planning failed: {e}", "#dc2626")
+        finally:
+            gui_run_ik.disabled = False
+
+    randomize_object_pose()
+
+    while True:
+        time.sleep(10.0)
+
+
+if __name__ == "__main__":
+    main()
