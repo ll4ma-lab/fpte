@@ -5,7 +5,9 @@ import torch
 
 from web_vis.ik_custom_mesh_utils import clear_handles
 from web_vis.ik_custom_mesh_utils import get_joint_limits
+from web_vis.ik_custom_mesh_utils import list_object_mesh_paths
 from web_vis.ik_custom_mesh_utils import noisy_seed
+from web_vis.ik_custom_mesh_utils import object_mesh_display_name
 from web_vis.ik_custom_mesh_utils import rotation_geodesic_error
 from web_vis.ik_custom_mesh_utils import rpy_to_matrix
 from web_vis.ik_custom_mesh_utils import rpy_to_wxyz
@@ -67,3 +69,21 @@ def test_clear_handles_removes_every_handle_and_ignores_stale_handles() -> None:
 
     assert ok_handle.remove_count == 1
     assert stale_handle.remove_count == 1
+
+
+def test_list_object_mesh_paths_returns_supported_files_sorted(tmp_path) -> None:
+    (tmp_path / "b.stl").write_text("solid b\nendsolid b\n")
+    (tmp_path / "a.obj").write_text("o a\n")
+    (tmp_path / "notes.txt").write_text("ignore me\n")
+
+    paths = list_object_mesh_paths(tmp_path)
+
+    assert [path.name for path in paths] == ["a.obj", "b.stl"]
+
+
+def test_object_mesh_display_name_prefers_relative_object_mesh_labels(tmp_path) -> None:
+    mesh_path = tmp_path / "cup.obj"
+    external_path = tmp_path.parent / "external.obj"
+
+    assert object_mesh_display_name(mesh_path, tmp_path) == "cup.obj"
+    assert object_mesh_display_name(external_path, tmp_path) == str(external_path.resolve())

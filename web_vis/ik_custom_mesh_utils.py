@@ -9,6 +9,9 @@ import trimesh
 import my_config as config
 
 
+OBJECT_MESH_SUFFIXES = frozenset({".dae", ".glb", ".gltf", ".obj", ".ply", ".stl"})
+
+
 def rotation_geodesic_error(R1: torch.Tensor, R2: torch.Tensor) -> torch.Tensor:
     R = torch.matmul(R1.transpose(-1, -2), R2)
     trace = R[..., 0, 0] + R[..., 1, 1] + R[..., 2, 2]
@@ -81,6 +84,33 @@ def load_target_mesh(mesh_path: Path, scale: float) -> trimesh.Trimesh:
     mesh = mesh.copy()
     mesh.apply_scale(scale)
     return mesh
+
+
+def list_object_mesh_paths(object_meshes_dir: Path) -> list[Path]:
+    """Return selectable mesh files from the object mesh directory."""
+
+    object_meshes_dir = Path(object_meshes_dir)
+    if not object_meshes_dir.exists():
+        return []
+    return sorted(
+        (
+            path.resolve()
+            for path in object_meshes_dir.iterdir()
+            if path.is_file() and path.suffix.lower() in OBJECT_MESH_SUFFIXES
+        ),
+        key=lambda path: path.name.casefold(),
+    )
+
+
+def object_mesh_display_name(mesh_path: Path, object_meshes_dir: Path) -> str:
+    """Use a stable relative label for repository object meshes."""
+
+    mesh_path = Path(mesh_path).resolve()
+    object_meshes_dir = Path(object_meshes_dir).resolve()
+    try:
+        return mesh_path.relative_to(object_meshes_dir).as_posix()
+    except ValueError:
+        return str(mesh_path)
 
 
 def clear_handles(handles):

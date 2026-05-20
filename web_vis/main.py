@@ -25,6 +25,7 @@ prefer_repo_src(REPO_ROOT)
 
 from fpte_paths import DEFAULT_OBJECT_MESH_PATH
 from fpte_paths import MODELS_DIR
+from fpte_paths import OBJECT_MESHES_DIR
 from perception.pcd_utils import farthest_point_sampling_slow_less_memory
 from motion_planners.curobo_v2_motion_planner import (
     CuroboMotionPlanner,
@@ -72,7 +73,9 @@ from web_vis.ik_custom_mesh_state import make_trajectory_state
 from web_vis.ik_custom_mesh_utils import clear_handles
 from web_vis.ik_custom_mesh_utils import get_table_world_pose_and_dims
 from web_vis.ik_custom_mesh_utils import get_workspace_bounds
+from web_vis.ik_custom_mesh_utils import list_object_mesh_paths
 from web_vis.ik_custom_mesh_utils import load_target_mesh
+from web_vis.ik_custom_mesh_utils import object_mesh_display_name
 from web_vis.ik_custom_mesh_utils import rpy_to_matrix
 from web_vis.ik_custom_mesh_utils import rpy_to_wxyz
 from web_vis.planning_report import build_before_after_planning_report
@@ -168,7 +171,23 @@ def main():
     # 256-candidate replay OOMs at 256 while 64 remains comfortably stable.
     trajectory_plan_batch_size = 64
     seed_cost_penalty_threshold = 1.0e5
-    mesh_path = args.mesh_path
+    mesh_path = Path(args.mesh_path).resolve()
+    object_mesh_paths = list_object_mesh_paths(OBJECT_MESHES_DIR)
+    if not object_mesh_paths:
+        raise FileNotFoundError(f"No selectable object meshes found in {OBJECT_MESHES_DIR}")
+    object_mesh_options_by_label = {
+        object_mesh_display_name(path, OBJECT_MESHES_DIR): path
+        for path in object_mesh_paths
+    }
+    selected_object_mesh_label = object_mesh_display_name(mesh_path, OBJECT_MESHES_DIR)
+    if (
+        selected_object_mesh_label in object_mesh_options_by_label
+        and object_mesh_options_by_label[selected_object_mesh_label] != mesh_path
+    ):
+        selected_object_mesh_label = str(mesh_path)
+    object_mesh_options_by_label.setdefault(selected_object_mesh_label, mesh_path)
+    object_mesh_labels = sorted(object_mesh_options_by_label, key=str.casefold)
+    current_object_mesh_label = selected_object_mesh_label
     device = torch.device("cuda")
     dtype = torch.float32
 
@@ -229,11 +248,13 @@ def main():
     hand_visual_base_T_palm = get_visual_hand_base_T_palm(hand_visual_urdf)
     motion_planner.initialize_hand_collision_checker()
 
-    mesh = load_target_mesh(mesh_path, args.mesh_scale)
+    def load_mesh_assets(path: Path) -> tuple[trimesh.Trimesh, torch.Tensor]:
+        loaded_mesh = load_target_mesh(path, args.mesh_scale)
+        vertices = np.asarray(loaded_mesh.vertices, dtype=np.float32)
+        sampled_vertices = farthest_point_sampling_slow_less_memory(torch.tensor(vertices), 512)
+        return loaded_mesh, sampled_vertices
 
-    # in true mesh frame
-    vertices = np.asarray(mesh.vertices, dtype=np.float32)
-    mesh_sampled = farthest_point_sampling_slow_less_memory(torch.tensor(vertices), 512)
+    mesh, mesh_sampled = load_mesh_assets(mesh_path)
 
     mesh_handle = server.scene.add_mesh_trimesh(
         "/target_mesh",
@@ -296,6 +317,11 @@ def main():
                 )
     with environment_tab:
         with server.gui.add_folder("Environment Controls"):
+            gui_object_mesh = server.gui.add_dropdown(
+                "Object Mesh",
+                object_mesh_labels,
+                initial_value=current_object_mesh_label,
+            )
             gui_randomize_pose = server.gui.add_button("Randomize Object Pose")
         with server.gui.add_folder("Object Pose"):
             gui_target_xyz = server.gui.add_vector3(
@@ -759,6 +785,52 @@ def main():
         clear_trajectory()
         set_estimated_success_rate(None)
         reset_planning_report()
+
+    def replace_target_mesh_handle() -> None:
+        nonlocal mesh_handle
+        x, y, z = gui_target_xyz.value
+        roll, pitch, yaw = gui_target_rpy.value
+        clear_handles([mesh_handle])
+        mesh_handle = server.scene.add_mesh_trimesh(
+            "/target_mesh",
+            mesh=mesh,
+            position=(float(x), float(y), float(z)),
+            wxyz=tuple(float(v) for v in rpy_to_wxyz(float(roll), float(pitch), float(yaw))),
+        )
+
+    def select_object_mesh(mesh_label: str) -> None:
+        nonlocal current_object_mesh_label, mesh, mesh_path, mesh_sampled
+        selected_path = object_mesh_options_by_label.get(mesh_label)
+        if selected_path is None:
+            set_status(f"Status: unknown object mesh selection: {mesh_label}", "#dc2626")
+            gui_object_mesh.value = current_object_mesh_label
+            return
+
+        selected_path = Path(selected_path).resolve()
+        if selected_path == mesh_path:
+            current_object_mesh_label = mesh_label
+            return
+
+        previous_label = current_object_mesh_label
+        set_status(f"Status: loading object mesh {mesh_label}...", "#ca8a04")
+        try:
+            next_mesh, next_mesh_sampled = load_mesh_assets(selected_path)
+        except Exception as exc:
+            gui_object_mesh.value = previous_label
+            set_status(f"Status: failed to load object mesh {mesh_label}: {exc}", "#dc2626")
+            return
+
+        mesh_path = selected_path
+        mesh = next_mesh
+        mesh_sampled = next_mesh_sampled
+        current_object_mesh_label = mesh_label
+        replace_target_mesh_handle()
+        invalidate_candidate_preview_cache()
+        reset_robot_state()
+        set_status(
+            f"Status: selected object mesh {mesh_label}; cached candidates cleared and robot reset",
+            "#16a34a",
+        )
 
     def add_planning_report_hand_overlay(
         *,
@@ -1620,6 +1692,10 @@ def main():
             J[:, 3:, i] = w
 
         return J
+
+    @gui_object_mesh.on_update
+    def _(_):
+        select_object_mesh(str(gui_object_mesh.value))
 
     @gui_target_xyz.on_update
     def _(_):
