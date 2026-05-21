@@ -52,6 +52,7 @@ from web_vis.ik_custom_mesh_candidate_logic import filter_entries_by_collision_m
 from web_vis.ik_custom_mesh_collision_viz import compute_curobo_collision_spheres_for_q
 from web_vis.ik_custom_mesh_collision_viz import compute_yaml_collision_spheres_for_q
 from web_vis.ik_custom_mesh_gui_utils import restore_cached_candidate_preview
+from web_vis.ik_custom_mesh_planning_logic import build_after_planning_improvement_summary
 from web_vis.ik_custom_mesh_planning_logic import build_after_planning_report_rows
 from web_vis.ik_custom_mesh_planning_logic import build_after_row_lookup
 from web_vis.ik_custom_mesh_planning_logic import build_after_status_lookup
@@ -59,6 +60,7 @@ from web_vis.ik_custom_mesh_planning_logic import build_before_planning_report_r
 from web_vis.ik_custom_mesh_planning_logic import build_before_status_lookup
 from web_vis.ik_custom_mesh_planning_logic import combine_chunk_diagnostics
 from web_vis.ik_custom_mesh_planning_logic import build_rejected_trajectory_lookup
+from web_vis.ik_custom_mesh_planning_logic import build_traditional_method_summary
 from web_vis.ik_custom_mesh_planning_logic import finalize_chunk_plan_outcome
 from web_vis.ik_custom_mesh_planning_logic import safe_trajectory_candidate_mask as compute_safe_trajectory_candidate_mask
 from web_vis.ik_custom_mesh_planning_logic import summarize_postplanning_status as compute_postplanning_status
@@ -88,6 +90,7 @@ DEBUG_TRAJECTORY_DUMP_PATH = Path(__file__).with_name("latest_trajectory_debug.n
 REJECTED_TRAJECTORY_DUMP_PATH = Path(__file__).with_name("latest_rejected_trajectory_debug.npz")
 REJECTED_TRAJECTORY_SUMMARY_DUMP_PATH = Path(__file__).with_name("latest_rejected_trajectory_summary.npz")
 PLAN_ATTEMPT_DUMP_PATH = Path(__file__).with_name("latest_compute_grasp_trajectory_debug.npz")
+SAVED_EXAMPLE_PATH = Path(__file__).with_name("saved_example.npz")
 TOP_RANK_COUNT = 3
 
 
@@ -156,7 +159,7 @@ def main():
     parser.add_argument("--mesh_path", type=Path, default=DEFAULT_OBJECT_MESH_PATH)
     parser.add_argument("--mesh_scale", type=float, default=1.0)
     parser.add_argument("--batch_size", type=int, default=64)
-    parser.add_argument("--max_sampling_attempts", type=int, default=0)
+    parser.add_argument("--max_sampling_attempts", type=int, default=10_000)
     args = parser.parse_args()
 
     validate_fixed_paths()
@@ -164,7 +167,7 @@ def main():
         raise RuntimeError("CUDA is required for this workstation grasp visualization.")
 
     batch_size = args.batch_size
-    max_sampling_attempts = args.max_sampling_attempts
+    max_sampling_attempts = 10_000 if args.max_sampling_attempts <= 0 else min(args.max_sampling_attempts, 10_000)
     target_collision_free_count = 256
     candidate_sample_count = 2048
     # Full 23-DoF trajopt still benefits from batching on an idle 3090 Ti, but
@@ -276,6 +279,7 @@ def main():
     bps_basis = get_random_basis()
 
     gui_tabs = server.gui.add_tab_group()
+    example_tab = gui_tabs.add_tab("Example")
     home_tab = gui_tabs.add_tab("Home")
     environment_tab = gui_tabs.add_tab("Environment")
     planning_report_tab = gui_tabs.add_tab("Planning Report")
@@ -315,6 +319,26 @@ def main():
                     initial_value=1.0,
                     disabled=True,
                 )
+    with example_tab:
+        gui_show_example = server.gui.add_button("Show an example")
+        gui_find_example = server.gui.add_button("Find a new example", disabled=True)
+        gui_example_search_result = server.gui.add_html(
+            "<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>No example search has run yet.</div>"
+        )
+        gui_example_comparison_summary = server.gui.add_html("")
+        gui_example_before_trajectory = server.gui.add_button(
+            "Visualize highest ranked before planning trajectory",
+            disabled=True,
+        )
+        gui_example_after_trajectory = server.gui.add_button(
+            "Visualize highest ranked after planning trajectory",
+            disabled=True,
+        )
+        gui_example_both_hands = server.gui.add_button(
+            "Visualize both hands",
+            disabled=True,
+        )
+        gui_example_both_hands_description = server.gui.add_html("")
     with environment_tab:
         with server.gui.add_folder("Environment Controls"):
             gui_object_mesh = server.gui.add_dropdown(
@@ -405,6 +429,7 @@ def main():
     preview_state = make_preview_state()
     trajectory_state = make_trajectory_state()
     planning_report_state = make_planning_report_state()
+    example_search_state: dict[str, object] = {"thread": None}
     preview_root_name = "/candidate_grasp_preview"
     planning_report_root_name = "/planning_report_preview"
 
@@ -645,31 +670,120 @@ def main():
         except (TypeError, ValueError):
             return "N/A"
 
+    def format_home_summary_percent_number(value: object) -> str:
+        if value is None:
+            return "N/A"
+        try:
+            return f"{float(value) * 100.0:.2f}"
+        except (TypeError, ValueError):
+            return "N/A"
+
+    def build_after_planning_comparison_html(summary: dict[str, object] | None) -> str:
+        if not summary:
+            return ""
+        grasp_id = int(summary["grasp_id"])
+        rank_id = int(summary["rank_id"])
+        grasp_id2 = int(summary["grasp_id2"])
+        rank_id2 = int(summary["rank_id2"])
+        traditional_post_success = format_home_summary_value(
+            summary["estimated_grasp_success_post_planning_for_grasp_id2"]
+        )
+        selected_post_success = format_home_summary_value(
+            summary["estimated_grasp_success_post_planning_for_the_grasp_id"]
+        )
+        return (
+            "<div style='padding:6px 0 0 0; font-size:12px; color:#000000;'>"
+            "<strong>This is an example where our method is strictly better than the traditional method.</strong>"
+            "<br><br>"
+            f"<strong>Traditional method would have chosen grasp_id={grasp_id2} which has "
+            f"post-planning likelihood of success {traditional_post_success}, while our method executes "
+            f"grasp_id={grasp_id} which has success {selected_post_success}.</strong>"
+            "<br><br>"
+            "Our method (evaluation after planning) found that the best trajectory to execute is to "
+            f"grasp_id = {grasp_id} which using the traditional method had a rank={rank_id}. "
+            "<br><br>"
+            f"There is a feasible trajectory to the grasp (grasp_id={grasp_id2}) "
+            f"with a higher rank={rank_id2} (ranked before planning), but post planning success for grasp_id={grasp_id2} "
+            "is "
+            f"{traditional_post_success} which is lower than estimated success of the grasp our method selected: "
+            f"{selected_post_success} (grasp_id={grasp_id})."
+            "</div>"
+        )
+
+    def build_example_both_hands_description_html(summary: dict[str, object] | None) -> str:
+        if not summary:
+            return ""
+        traditional_post_success = format_home_summary_percent_number(
+            summary["estimated_grasp_success_post_planning_for_grasp_id2"]
+        )
+        selected_post_success = format_home_summary_percent_number(
+            summary["estimated_grasp_success_post_planning_for_the_grasp_id"]
+        )
+        green = "#22c55e"
+        blue = "#409cff"
+        return (
+            "<div style='margin:0; padding:6px 0 0 10px; font-size:12px; color:#000000;'>"
+            f"<span style='color:{green}; font-weight:600;'>Green</span> hand is the highest ranked grasp "
+            f"post-planning and <span style='color:{blue}; font-weight:600;'>blue</span> is the highest ranked "
+            "grasp before-planning. "
+            "The traditional method would have executed the "
+            f"<span style='color:{blue}; font-weight:600;'>blue</span> grasp "
+            f"(success rate: {traditional_post_success} %). "
+            "Our method executes the "
+            f"<span style='color:{green}; font-weight:600;'>green</span> grasp "
+            f"(estimated success: {selected_post_success} %)."
+            "</div>"
+        )
+
     def build_home_planning_summary_html(
         before_rows: list[dict[str, object]],
         after_rows: list[dict[str, object]],
+        traditional_summary: dict[str, object] | None,
+        after_planning_comparison_summary: dict[str, object] | None,
     ) -> str:
+        def format_planning_succeeded_cell(value: object) -> str:
+            if value is True:
+                return "<span style='color:#15803d; font-weight:600;'>Yes</span>"
+            if value is False:
+                return "<span style='color:#dc2626; font-weight:600;'>No</span>"
+            return "N/A"
+
         def build_stage_table_html(
             title: str,
             rows: list[dict[str, object]],
             success_rate_key: str,
             footer_text: str = "",
+            show_planning_succeeded: bool = False,
+            pre_footer_html: str = "",
         ) -> str:
             row_html: list[str] = []
             for rank in range(TOP_RANK_COUNT):
                 row = rows[rank] if rank < len(rows) else None
                 candidate_id = "N/A" if row is None else str(int(row["candidate_id"]))
                 success_rate = "N/A" if row is None else format_home_summary_value(row.get(success_rate_key))
+                planning_succeeded = (
+                    "<td style='padding:5px 8px; border-bottom:1px solid #e5e7eb;'>"
+                    f"{format_planning_succeeded_cell(row.get('planning_succeeded') if row is not None else None)}"
+                    "</td>"
+                    if show_planning_succeeded
+                    else ""
+                )
                 row_html.append(
                     "<tr>"
                     f"<td style='padding:5px 8px; border-bottom:1px solid #e5e7eb;'>{rank + 1}</td>"
                     f"<td style='padding:5px 8px; border-bottom:1px solid #e5e7eb;'>{candidate_id}</td>"
                     f"<td style='padding:5px 8px; border-bottom:1px solid #e5e7eb;'>{success_rate}</td>"
+                    f"{planning_succeeded}"
                     "</tr>"
                 )
             footer_html = (
                 f"<div style='padding:6px 0 0 0; font-size:12px; color:#000000;'>{footer_text}</div>"
                 if footer_text
+                else ""
+            )
+            planning_succeeded_header = (
+                "<th style='padding:5px 8px; border-bottom:1px solid #cbd5e1; line-height:1.2;'>planning<br>succeeded</th>"
+                if show_planning_succeeded
                 else ""
             )
             return (
@@ -679,18 +793,47 @@ def main():
                 "<thead><tr style='text-align:left; background:#f8fafc;'>"
                 "<th style='padding:5px 8px; border-bottom:1px solid #cbd5e1;'>rank</th>"
                 "<th style='padding:5px 8px; border-bottom:1px solid #cbd5e1;'>id</th>"
-                "<th style='padding:5px 8px; border-bottom:1px solid #cbd5e1;'>success likelihood [%]</th>"
+                "<th style='padding:5px 8px; border-bottom:1px solid #cbd5e1; line-height:1.2;'>success<br>likelihood [%]</th>"
+                f"{planning_succeeded_header}"
                 "</tr></thead>"
                 f"<tbody>{''.join(row_html)}</tbody>"
                 "</table>"
+                f"{pre_footer_html}"
                 f"{footer_html}"
                 "</div>"
             )
-        after_footer_text = "for more information, open 'Planning Report' tab on the top"
+
+        def build_traditional_method_summary_html(summary: dict[str, object] | None) -> str:
+            summary = summary or {}
+            candidate_id = summary.get("candidate_id")
+            rank = summary.get("rank")
+            grasp_id = "N/A" if candidate_id is None else str(int(candidate_id))
+            rank_text = "N/A" if rank is None else str(int(rank))
+            estimated_grasp_success = format_home_summary_percent_number(summary.get("estimated_grasp_success"))
+            return (
+                "<div style='margin:0 0 12px 0; padding:0; font-size:12px; color:#000000;'>"
+                "Using the traditional method (evaluation before planning), "
+                f"the grasp_id = {grasp_id} is the highest ranked grasp (rank = {rank_text}) "
+                "with a feasible trajectory to it. "
+                f"Its estimated grasp success is: {estimated_grasp_success}%."
+                "</div>"
+            )
+
+        after_footer_text = "For more information, open 'Planning Report' tab on the top"
+        after_planning_comparison_html = build_after_planning_comparison_html(after_planning_comparison_summary)
+        after_table_html = build_stage_table_html(
+            "After Planning",
+            after_rows,
+            "after_success_rate",
+            after_footer_text,
+            show_planning_succeeded=True,
+            pre_footer_html=after_planning_comparison_html,
+        )
         return (
             "<div>"
-            f"{build_stage_table_html('Before Planning', before_rows, 'before_success_rate')}"
-            f"{build_stage_table_html('After Planning', after_rows, 'after_success_rate', after_footer_text)}"
+            f"{build_stage_table_html('Before Planning', before_rows, 'before_success_rate', show_planning_succeeded=True)}"
+            f"{build_traditional_method_summary_html(traditional_summary)}"
+            f"{after_table_html}"
             "</div>"
         )
 
@@ -698,6 +841,26 @@ def main():
         gui_home_planning_summary.content = build_home_planning_summary_html(
             planning_report_state["before_rows"],
             planning_report_state["after_rows"],
+            planning_report_state["traditional_summary"],
+            planning_report_state["after_planning_comparison_summary"],
+        )
+
+    def update_example_trajectory_buttons() -> None:
+        summary = planning_report_state["after_planning_comparison_summary"]
+        trajectory_lookup = planning_report_state["comparison_trajectory_lookup"]
+        hand_lookup = planning_report_state["comparison_hand_lookup"]
+        gui_example_before_trajectory.disabled = not (
+            isinstance(summary, dict)
+            and int(summary["grasp_id2"]) in trajectory_lookup
+        )
+        gui_example_after_trajectory.disabled = not (
+            isinstance(summary, dict)
+            and int(summary["grasp_id"]) in trajectory_lookup
+        )
+        gui_example_both_hands.disabled = not (
+            isinstance(summary, dict)
+            and int(summary["grasp_id2"]) in hand_lookup
+            and int(summary["grasp_id"]) in hand_lookup
         )
 
     def set_planning_report(
@@ -706,12 +869,22 @@ def main():
         *,
         before_rows: list[dict[str, object]] | None = None,
         after_rows: list[dict[str, object]] | None = None,
+        traditional_summary: dict[str, object] | None = None,
+        after_planning_comparison_summary: dict[str, object] | None = None,
+        comparison_trajectory_lookup: dict[int, np.ndarray] | None = None,
+        comparison_hand_lookup: dict[int, dict[str, np.ndarray]] | None = None,
     ) -> None:
         clear_planning_report_handles()
         planning_report_state["before_rows"] = list(before_rows or [])
         planning_report_state["after_rows"] = list(after_rows or [])
+        planning_report_state["traditional_summary"] = traditional_summary
+        planning_report_state["after_planning_comparison_summary"] = after_planning_comparison_summary
+        planning_report_state["comparison_trajectory_lookup"] = dict(comparison_trajectory_lookup or {})
+        planning_report_state["comparison_hand_lookup"] = dict(comparison_hand_lookup or {})
         gui_before_planning_report.content = before_html_content
         gui_after_planning_report.content = after_html_content
+        gui_example_comparison_summary.content = build_after_planning_comparison_html(after_planning_comparison_summary)
+        gui_example_both_hands_description.content = ""
         for rank, button in enumerate(gui_before_rank_buttons):
             button.disabled = rank >= len(planning_report_state["before_rows"])
         for rank, button in enumerate(gui_after_rank_buttons):
@@ -727,6 +900,7 @@ def main():
                 or planning_report_state["before_rows"][rank].get("rejected_q_traj") is None
             )
         update_home_planning_summary()
+        update_example_trajectory_buttons()
 
     def reset_planning_report() -> None:
         clear_planning_report_handles()
@@ -831,6 +1005,16 @@ def main():
             f"Status: selected object mesh {mesh_label}; cached candidates cleared and robot reset",
             "#16a34a",
         )
+
+    def randomize_object_choice() -> str:
+        selectable_labels = [
+            label for label in object_mesh_labels
+            if label != current_object_mesh_label
+        ] or object_mesh_labels
+        selected_label = str(selectable_labels[int(rng.integers(len(selectable_labels)))])
+        select_object_mesh(selected_label)
+        gui_object_mesh.value = current_object_mesh_label
+        return current_object_mesh_label
 
     def add_planning_report_hand_overlay(
         *,
@@ -1923,21 +2107,83 @@ def main():
         def _(_, rank: int = rank):
             play_rejected_report_row_trajectory(rank)
 
-    @gui_run_ik.on_click
+    def play_example_comparison_trajectory(kind: str) -> None:
+        summary = planning_report_state["after_planning_comparison_summary"]
+        if not isinstance(summary, dict):
+            set_status("Status: no example comparison trajectory is available", "#ca8a04")
+            return
+        candidate_key = "grasp_id2" if kind == "before" else "grasp_id"
+        candidate_id = int(summary[candidate_key])
+        trajectory_lookup = planning_report_state["comparison_trajectory_lookup"]
+        q_traj = trajectory_lookup.get(candidate_id)
+        if q_traj is None:
+            set_status(f"Status: no saved trajectory is available for grasp {candidate_id}", "#ca8a04")
+            return
+        clear_candidate_preview_handles()
+        set_trajectory(np.asarray(q_traj, dtype=np.float32))
+        play_trajectory()
+        label = "highest ranked before-planning" if kind == "before" else "highest ranked after-planning"
+        set_status(f"Status: visualizing {label} trajectory for grasp {candidate_id}", "#16a34a")
+
+    @gui_example_before_trajectory.on_click
     def _(_):
-        nonlocal current_q
+        play_example_comparison_trajectory("before")
+
+    @gui_example_after_trajectory.on_click
+    def _(_):
+        play_example_comparison_trajectory("after")
+
+    @gui_example_both_hands.on_click
+    def _(_):
+        summary = planning_report_state["after_planning_comparison_summary"]
+        if not isinstance(summary, dict):
+            set_status("Status: no example hand comparison is available", "#ca8a04")
+            return
+        before_candidate_id = int(summary["grasp_id2"])
+        after_candidate_id = int(summary["grasp_id"])
+        hand_lookup = planning_report_state["comparison_hand_lookup"]
+        before_hand = hand_lookup.get(before_candidate_id)
+        after_hand = hand_lookup.get(after_candidate_id)
+        if before_hand is None or after_hand is None:
+            set_status("Status: saved hand poses are unavailable for this example", "#ca8a04")
+            return
+
+        clear_candidate_preview_handles()
+        clear_planning_report_handles()
+        gui_example_both_hands_description.content = build_example_both_hands_description_html(summary)
+        planning_report_state["selection_handles"] = [
+            add_planning_report_hand_overlay(
+                root_name=f"{planning_report_root_name}/example_before",
+                palm_T_world=np.asarray(before_hand["before_palm_T_world"], dtype=np.float32),
+                q_hand=np.asarray(before_hand["before_hand_q"], dtype=np.float32),
+                mesh_color_override=(64, 156, 255, 120),
+            ),
+            add_planning_report_hand_overlay(
+                root_name=f"{planning_report_root_name}/example_after",
+                palm_T_world=np.asarray(after_hand["after_palm_T_world"], dtype=np.float32),
+                q_hand=np.asarray(after_hand["after_hand_q"], dtype=np.float32),
+                mesh_color_override=(34, 197, 94, 120),
+            ),
+        ]
+        set_status(
+            f"Status: showing before-planning grasp {before_candidate_id} in blue and "
+            f"after-planning grasp {after_candidate_id} in green",
+            "#16a34a",
+        )
+
+    def run_grasp_planning(*, enable_run_button_when_done: bool = True) -> bool:
         if not ensure_collision_free_candidates_ready(show_preview=False):
             set_status("Status: failed to generate candidate hands for the current object pose", "#dc2626")
-            return
+            return False
 
         entries = preview_state["candidate_preview_entries"]
         if not entries:
             set_status("Status: no candidate hands available for trajectory planning", "#dc2626")
-            return
+            return False
 
         if preview_state["object_T_world_np"] is None:
             set_status("Status: missing object pose for trajectory planning", "#dc2626")
-            return
+            return False
 
         sync_motion_planner_world_from_object_pose(preview_state["object_T_world_np"])
 
@@ -1945,7 +2191,7 @@ def main():
         entries_to_plan = filter_entries_by_collision_mask(entries, collision_mask)
         if not entries_to_plan:
             set_status("Status: all cached candidates are now in collision; regenerate candidates", "#dc2626")
-            return
+            return False
         success_rates_before_planning = evaluate_entry_success_rates(entries_to_plan)
 
         for entry in entries_to_plan:
@@ -2010,6 +2256,14 @@ def main():
                 self_collision,
                 world_collision,
             )
+            planning_succeeded_mask = success.detach().cpu().to(dtype=torch.bool) & safe_mask.detach().cpu().to(
+                dtype=torch.bool
+            )
+            traditional_summary = build_traditional_method_summary(
+                entries_to_plan,
+                success_rates_before_planning,
+                planning_succeeded_mask.numpy(),
+            )
             planned_trajectory_candidates = build_planned_trajectory_candidates(
                 successful_source_indices=successful_source_indices,
                 safe_mask=safe_mask,
@@ -2069,6 +2323,7 @@ def main():
                         rejected_trajectory_lookup,
                     ),
                     after_rows=[],
+                    traditional_summary=traditional_summary,
                 )
                 print(
                     report.text
@@ -2083,7 +2338,7 @@ def main():
                     "but none were safe enough to score",
                     "#dc2626",
                 )
-                return
+                return False
 
             if preview_state["pcd_enc"] is None or preview_state["canonical_object_T_world_np"] is None:
                 raise RuntimeError("Candidate context missing; regenerate candidates before planning")
@@ -2108,6 +2363,12 @@ def main():
                 palm_T_world_np=palm_T_world_np,
                 hand_q_np=final_q_batch[:, 7:].detach().cpu().numpy().astype(np.float32),
             )
+            after_planning_comparison_summary = build_after_planning_improvement_summary(
+                entries_to_plan,
+                success_rates_before_planning,
+                planned_entries,
+                success_rates_after_planning,
+            )
             report = build_before_after_planning_report(
                 before_entries=entries_to_plan,
                 before_success_rates=success_rates_before_planning,
@@ -2129,6 +2390,19 @@ def main():
                 ).detach().cpu().numpy().astype(np.float32)
                 for candidate in planned_trajectory_candidates
             ]
+            comparison_trajectory_lookup = {
+                int(entry["idx"]): np.asarray(planned_q_traj_np[idx], dtype=np.float32)
+                for idx, entry in enumerate(planned_entries)
+            }
+            comparison_hand_lookup = {
+                int(entry["idx"]): {
+                    "before_palm_T_world": np.asarray(entry["palm_T_world"], dtype=np.float32),
+                    "before_hand_q": np.asarray(entry["q_preview"], dtype=np.float32),
+                    "after_palm_T_world": np.asarray(palm_T_world_np[idx], dtype=np.float32),
+                    "after_hand_q": np.asarray(final_hand_q_np[idx], dtype=np.float32),
+                }
+                for idx, entry in enumerate(planned_entries)
+            }
             set_planning_report(
                 report.before_html,
                 report.after_html,
@@ -2145,6 +2419,10 @@ def main():
                     final_hand_q_np,
                     planned_q_traj_np,
                 ),
+                traditional_summary=traditional_summary,
+                after_planning_comparison_summary=after_planning_comparison_summary,
+                comparison_trajectory_lookup=comparison_trajectory_lookup,
+                comparison_hand_lookup=comparison_hand_lookup,
             )
             print(
                 report.text
@@ -2204,12 +2482,221 @@ def main():
                 f"est_success={estimated_success_rate * 100.0:.1f}%",
                 "#16a34a",
             )
+            return after_planning_comparison_summary is not None
         except Exception as e:
             print("Trajectory planning failed:", e)
             set_estimated_success_rate(None, "#dc2626")
             set_status(f"Status: trajectory planning failed: {e}", "#dc2626")
+            return False
         finally:
+            if enable_run_button_when_done:
+                gui_run_ik.disabled = False
+
+    @gui_run_ik.on_click
+    def _(_):
+        run_grasp_planning()
+
+    def set_example_search_result(message: str, color: str = "#6b7280") -> None:
+        gui_example_search_result.content = (
+            f"<div style='margin:0; padding:0 0 0 10px; color:{color};'>{message}</div>"
+        )
+
+    def save_current_example_to_disk(*, evaluated_scenarios: int | None = None) -> None:
+        summary = planning_report_state["after_planning_comparison_summary"]
+        if not isinstance(summary, dict):
+            raise RuntimeError("No strictly-better example is available to save")
+
+        grasp_id = int(summary["grasp_id"])
+        grasp_id2 = int(summary["grasp_id2"])
+        trajectory_lookup = planning_report_state["comparison_trajectory_lookup"]
+        hand_lookup = planning_report_state["comparison_hand_lookup"]
+        if grasp_id not in trajectory_lookup or grasp_id2 not in trajectory_lookup:
+            raise RuntimeError("Comparison trajectories are incomplete")
+        if grasp_id not in hand_lookup or grasp_id2 not in hand_lookup:
+            raise RuntimeError("Comparison hand poses are incomplete")
+
+        before_hand = hand_lookup[grasp_id2]
+        after_hand = hand_lookup[grasp_id]
+        np.savez_compressed(
+            SAVED_EXAMPLE_PATH,
+            object_mesh_label=np.asarray(current_object_mesh_label),
+            object_mesh_path=np.asarray(str(mesh_path)),
+            target_xyz=np.asarray(gui_target_xyz.value, dtype=np.float32),
+            target_rpy=np.asarray(gui_target_rpy.value, dtype=np.float32),
+            grasp_id=np.asarray(grasp_id, dtype=np.int64),
+            rank_id=np.asarray(int(summary["rank_id"]), dtype=np.int64),
+            grasp_id2=np.asarray(grasp_id2, dtype=np.int64),
+            rank_id2=np.asarray(int(summary["rank_id2"]), dtype=np.int64),
+            estimated_grasp_success_post_planning_for_grasp_id2=np.asarray(
+                float(summary["estimated_grasp_success_post_planning_for_grasp_id2"]),
+                dtype=np.float32,
+            ),
+            estimated_grasp_success_post_planning_for_the_grasp_id=np.asarray(
+                float(summary["estimated_grasp_success_post_planning_for_the_grasp_id"]),
+                dtype=np.float32,
+            ),
+            evaluated_scenarios=np.asarray(
+                -1 if evaluated_scenarios is None else int(evaluated_scenarios),
+                dtype=np.int64,
+            ),
+            before_q_traj=np.asarray(trajectory_lookup[grasp_id2], dtype=np.float32),
+            after_q_traj=np.asarray(trajectory_lookup[grasp_id], dtype=np.float32),
+            before_palm_T_world=np.asarray(before_hand["before_palm_T_world"], dtype=np.float32),
+            before_hand_q=np.asarray(before_hand["before_hand_q"], dtype=np.float32),
+            after_palm_T_world=np.asarray(after_hand["after_palm_T_world"], dtype=np.float32),
+            after_hand_q=np.asarray(after_hand["after_hand_q"], dtype=np.float32),
+        )
+        print(f"[example] saved example to {SAVED_EXAMPLE_PATH}")
+
+    def load_saved_example_from_disk() -> None:
+        if not SAVED_EXAMPLE_PATH.exists():
+            raise FileNotFoundError(f"No saved example found at {SAVED_EXAMPLE_PATH}")
+
+        with np.load(SAVED_EXAMPLE_PATH, allow_pickle=False) as data:
+            saved_label = str(data["object_mesh_label"].item())
+            saved_mesh_path = Path(str(data["object_mesh_path"].item())).resolve()
+            if saved_label in object_mesh_options_by_label:
+                mesh_label = saved_label
+            else:
+                matching_labels = [
+                    label
+                    for label, path in object_mesh_options_by_label.items()
+                    if Path(path).resolve() == saved_mesh_path
+                ]
+                if not matching_labels:
+                    raise FileNotFoundError(f"Saved example mesh is unavailable: {saved_mesh_path}")
+                mesh_label = matching_labels[0]
+
+            select_object_mesh(mesh_label)
+            gui_object_mesh.value = current_object_mesh_label
+            gui_target_xyz.value = tuple(float(v) for v in np.asarray(data["target_xyz"], dtype=np.float32))
+            gui_target_rpy.value = tuple(float(v) for v in np.asarray(data["target_rpy"], dtype=np.float32))
+            update_mesh_pose_from_gui()
+            reset_robot_state()
+
+            grasp_id = int(data["grasp_id"].item())
+            grasp_id2 = int(data["grasp_id2"].item())
+            summary = {
+                "grasp_id": grasp_id,
+                "rank_id": int(data["rank_id"].item()),
+                "grasp_id2": grasp_id2,
+                "rank_id2": int(data["rank_id2"].item()),
+                "estimated_grasp_success_post_planning_for_grasp_id2": float(
+                    data["estimated_grasp_success_post_planning_for_grasp_id2"].item()
+                ),
+                "estimated_grasp_success_post_planning_for_the_grasp_id": float(
+                    data["estimated_grasp_success_post_planning_for_the_grasp_id"].item()
+                ),
+            }
+            comparison_trajectory_lookup = {
+                grasp_id2: np.asarray(data["before_q_traj"], dtype=np.float32),
+                grasp_id: np.asarray(data["after_q_traj"], dtype=np.float32),
+            }
+            comparison_hand_lookup = {
+                grasp_id2: {
+                    "before_palm_T_world": np.asarray(data["before_palm_T_world"], dtype=np.float32),
+                    "before_hand_q": np.asarray(data["before_hand_q"], dtype=np.float32),
+                },
+                grasp_id: {
+                    "after_palm_T_world": np.asarray(data["after_palm_T_world"], dtype=np.float32),
+                    "after_hand_q": np.asarray(data["after_hand_q"], dtype=np.float32),
+                },
+            }
+            evaluated_scenarios = (
+                int(data["evaluated_scenarios"].item())
+                if "evaluated_scenarios" in data.files
+                else None
+            )
+
+        set_planning_report(
+            "<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>Loaded saved example from disk.</div>",
+            "<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>Loaded saved example from disk.</div>",
+            after_planning_comparison_summary=summary,
+            comparison_trajectory_lookup=comparison_trajectory_lookup,
+            comparison_hand_lookup=comparison_hand_lookup,
+        )
+        if evaluated_scenarios is not None and evaluated_scenarios > 0:
+            set_example_search_result(
+                f"Found an example after {evaluated_scenarios} evaluated scenarios.",
+                "#16a34a",
+            )
+        else:
+            set_example_search_result("Loaded saved example from disk.", "#16a34a")
+        set_status(f"Status: loaded saved example from {SAVED_EXAMPLE_PATH}", "#16a34a")
+
+    def run_find_example_search() -> None:
+        attempt = 0
+        try:
+            while True:
+                attempt += 1
+                reset_robot_state()
+                mesh_label = randomize_object_choice()
+                randomize_object_pose()
+                set_status(
+                    f"Status: example search attempt {attempt}: planning {mesh_label}...",
+                    "#ca8a04",
+                )
+                set_example_search_result(f"Evaluated {attempt} scenario(s)...", "#ca8a04")
+                if run_grasp_planning(enable_run_button_when_done=False):
+                    save_current_example_to_disk(evaluated_scenarios=attempt)
+                    set_example_search_result(
+                        f"Found an example after {attempt} evaluated scenarios.",
+                        "#16a34a",
+                    )
+                    set_status(
+                        f"Status: found example after {attempt} attempt(s)",
+                        "#16a34a",
+                    )
+                    break
+                set_status(
+                    f"Status: example search attempt {attempt} did not match; trying another random setup...",
+                    "#ca8a04",
+                )
+        except Exception as exc:
+            print("Example search failed:", exc)
+            set_example_search_result(f"Example search failed after {attempt} evaluated scenario(s).", "#dc2626")
+            set_status(f"Status: example search failed: {exc}", "#dc2626")
+        finally:
+            gui_find_example.disabled = False
+            gui_show_example.disabled = False
             gui_run_ik.disabled = False
+            example_search_state["thread"] = None
+
+    @gui_show_example.on_click
+    def _(_):
+        existing_thread = example_search_state.get("thread")
+        if isinstance(existing_thread, threading.Thread) and existing_thread.is_alive():
+            set_status("Status: wait for the current example search to finish", "#ca8a04")
+            return
+        try:
+            load_saved_example_from_disk()
+        except Exception as exc:
+            print("Loading saved example failed:", exc)
+            set_example_search_result(f"Could not load saved example: {exc}", "#dc2626")
+            set_status(f"Status: could not load saved example: {exc}", "#dc2626")
+            return
+        gui_find_example.disabled = False
+
+    @gui_find_example.on_click
+    def _(_):
+        existing_thread = example_search_state.get("thread")
+        if isinstance(existing_thread, threading.Thread) and existing_thread.is_alive():
+            set_status("Status: example search is already running", "#ca8a04")
+            return
+        if gui_find_example.disabled:
+            set_status("Status: show an example before finding a new one", "#ca8a04")
+            return
+        gui_find_example.disabled = True
+        gui_show_example.disabled = True
+        gui_run_ik.disabled = True
+        set_example_search_result("Evaluated 0 scenario(s)...", "#ca8a04")
+        gui_example_comparison_summary.content = ""
+        gui_example_before_trajectory.disabled = True
+        gui_example_after_trajectory.disabled = True
+        gui_example_both_hands.disabled = True
+        search_thread = threading.Thread(target=run_find_example_search, daemon=True)
+        example_search_state["thread"] = search_thread
+        search_thread.start()
 
     randomize_object_pose()
 

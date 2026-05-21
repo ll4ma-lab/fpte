@@ -6,13 +6,16 @@ import numpy as np
 import torch
 
 from web_vis.ik_custom_mesh_planning_logic import build_after_planning_report_rows
+from web_vis.ik_custom_mesh_planning_logic import build_after_planning_improvement_summary
 from web_vis.ik_custom_mesh_planning_logic import build_after_row_lookup
 from web_vis.ik_custom_mesh_planning_logic import build_after_status_lookup
 from web_vis.ik_custom_mesh_planning_logic import build_before_planning_report_rows
 from web_vis.ik_custom_mesh_planning_logic import build_before_status_lookup
 from web_vis.ik_custom_mesh_planning_logic import build_rejected_trajectory_lookup
+from web_vis.ik_custom_mesh_planning_logic import build_traditional_method_summary
 from web_vis.ik_custom_mesh_planning_logic import combine_chunk_diagnostics
 from web_vis.ik_custom_mesh_planning_logic import finalize_chunk_plan_outcome
+from web_vis.ik_custom_mesh_planning_logic import planning_succeeded_from_status_reason
 from web_vis.ik_custom_mesh_planning_logic import safe_trajectory_candidate_mask
 from web_vis.ik_custom_mesh_planning_logic import summarize_postplanning_status
 from web_vis.planning_report import RankedGraspRow
@@ -156,6 +159,7 @@ def test_report_row_builders_join_after_and_rejected_payloads_by_candidate_id() 
     assert before_rows[0]["before_success_rate"] == 0.99
     assert before_rows[0]["after_success_rate"] is None
     assert before_rows[0]["after_available"] is False
+    assert before_rows[0]["planning_succeeded"] is False
     assert before_rows[0]["rejected_first_collision_step"] == 1
     assert before_rows[0]["rejected_collision_source"] == "curobo"
     assert before_rows[0]["rejected_q_traj"].shape == (2, 23)
@@ -163,6 +167,7 @@ def test_report_row_builders_join_after_and_rejected_payloads_by_candidate_id() 
     assert before_rows[1]["before_success_rate"] == 0.92
     assert before_rows[1]["after_success_rate"] == 0.91
     assert before_rows[1]["after_available"] is True
+    assert before_rows[1]["planning_succeeded"] is True
     assert np.allclose(before_rows[1]["after_palm_T_world"], after_palm_T_world[0])
     assert np.allclose(before_rows[1]["after_hand_q"], final_hand_q_np[0])
     assert len(after_rows) == 1
@@ -175,10 +180,80 @@ def test_report_row_builders_join_after_and_rejected_payloads_by_candidate_id() 
     assert np.allclose(after_rows[0]["after_hand_q"], final_hand_q_np[0])
     assert after_rows[0]["after_available"] is True
     assert after_rows[0]["status_reason"] == "planned"
+    assert after_rows[0]["planning_succeeded"] is True
     assert np.allclose(after_rows[0]["planned_q_traj"], planned_q_traj_np[0])
     assert after_rows[0]["rejected_q_traj"] is None
     assert after_rows[0]["rejected_first_collision_step"] == -1
     assert after_status_lookup == {133: "planning_failed=False"}
+
+
+def test_planning_succeeded_from_status_reason_uses_planning_report_status() -> None:
+    assert planning_succeeded_from_status_reason("planning_failed=False planner_success=True") is True
+    assert planning_succeeded_from_status_reason("planning_failed=True planner_success=False") is False
+    assert planning_succeeded_from_status_reason("planned") is True
+    assert planning_succeeded_from_status_reason("not_planned") is False
+    assert planning_succeeded_from_status_reason("planner_success=True") is None
+
+
+def test_traditional_method_summary_uses_full_ranking_beyond_displayed_top3() -> None:
+    entries_to_plan = [
+        {"idx": 10},
+        {"idx": 20},
+        {"idx": 30},
+        {"idx": 40},
+        {"idx": 50},
+    ]
+    summary = build_traditional_method_summary(
+        entries_to_plan,
+        before_success_rates=np.array([0.99, 0.94, 0.91, 0.83, 0.75], dtype=np.float32),
+        planning_succeeded=[False, False, False, True, True],
+    )
+
+    assert summary == {
+        "candidate_id": 40,
+        "rank": 4,
+        "estimated_grasp_success": np.float32(0.83).item(),
+    }
+
+
+def test_after_planning_improvement_summary_requires_strict_postplanning_gain() -> None:
+    entries_to_plan = [
+        {"idx": 10},
+        {"idx": 20},
+        {"idx": 30},
+        {"idx": 40},
+    ]
+    planned_entries = [
+        {"idx": 10},
+        {"idx": 30},
+        {"idx": 40},
+    ]
+
+    summary = build_after_planning_improvement_summary(
+        entries_to_plan,
+        before_success_rates=np.array([0.99, 0.94, 0.91, 0.83], dtype=np.float32),
+        planned_entries=planned_entries,
+        after_success_rates=np.array([0.72, 0.68, 0.86], dtype=np.float32),
+    )
+
+    assert summary == {
+        "grasp_id": 40,
+        "rank_id": 4,
+        "grasp_id2": 10,
+        "rank_id2": 1,
+        "estimated_grasp_success_post_planning_for_grasp_id2": np.float32(0.72).item(),
+        "estimated_grasp_success_post_planning_for_the_grasp_id": np.float32(0.86).item(),
+    }
+
+    assert (
+        build_after_planning_improvement_summary(
+            entries_to_plan,
+            before_success_rates=np.array([0.99, 0.94, 0.91, 0.83], dtype=np.float32),
+            planned_entries=planned_entries,
+            after_success_rates=np.array([0.86, 0.68, 0.86], dtype=np.float32),
+        )
+        is None
+    )
 
 
 def test_finalize_chunk_plan_outcome_separates_accepts_from_rejections() -> None:

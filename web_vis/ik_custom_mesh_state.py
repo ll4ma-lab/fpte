@@ -31,6 +31,10 @@ def make_planning_report_state() -> dict[str, object]:
     return {
         "before_rows": [],
         "after_rows": [],
+        "traditional_summary": None,
+        "after_planning_comparison_summary": None,
+        "comparison_trajectory_lookup": {},
+        "comparison_hand_lookup": {},
         "selection_handles": [],
         "collision_sphere_handles": [],
         "environment_handles": [],

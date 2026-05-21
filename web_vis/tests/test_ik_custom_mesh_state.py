@@ -25,6 +25,10 @@ def test_state_factories_return_expected_defaults() -> None:
 
     assert planning_report_state["before_rows"] == []
     assert planning_report_state["after_rows"] == []
+    assert planning_report_state["traditional_summary"] is None
+    assert planning_report_state["after_planning_comparison_summary"] is None
+    assert planning_report_state["comparison_trajectory_lookup"] == {}
+    assert planning_report_state["comparison_hand_lookup"] == {}
     assert planning_report_state["selection_handles"] == []
     assert planning_report_state["collision_sphere_handles"] == []
     assert planning_report_state["environment_handles"] == []
@@ -40,7 +44,11 @@ def test_state_factories_do_not_share_mutable_lists() -> None:
     first_preview_state["candidate_preview_entries"].append({"idx": 1})
     first_report_state["selection_handles"].append(object())
     first_report_state["collision_sphere_handles"].append(object())
+    first_report_state["comparison_trajectory_lookup"][1] = object()
+    first_report_state["comparison_hand_lookup"][1] = object()
 
     assert second_preview_state["candidate_preview_entries"] == []
     assert second_report_state["selection_handles"] == []
     assert second_report_state["collision_sphere_handles"] == []
+    assert second_report_state["comparison_trajectory_lookup"] == {}
+    assert second_report_state["comparison_hand_lookup"] == {}
