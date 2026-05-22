@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +11,56 @@ import my_config as config
 
 
 OBJECT_MESH_SUFFIXES = frozenset({".dae", ".glb", ".gltf", ".obj", ".ply", ".stl"})
+ENVIRONMENT_NAMES = ("table-low", "table-mid", "table-high", "shelves-1", "shelves-2")
+DEFAULT_ENVIRONMENT_NAME = "table-low"
+TABLE_SURFACE_HEIGHTS = {
+    "table-low": float(config.OBJECT_TABLE_POSE[2, 3] + config.OBJECT_TABLE_DIM[2] * 0.5),
+    "table-mid": 0.30,
+    "table-high": 0.46,
+}
+SHELF_DIMS = (0.34, 0.52, 0.035)
+SHELF_LATERAL_CLEARANCE = 0.05
+SHELF_LAYOUTS = {
+    "shelves-1": (
+        (-0.75, -0.32, 0.18),
+        (-0.75, 0.32, 0.34),
+    ),
+    "shelves-2": (
+        (-0.75, -0.58, 0.26),
+        (-0.75, 0.00, 0.34),
+        (-0.75, 0.58, 0.50),
+    ),
+}
+
+
+@dataclass(frozen=True)
+class EnvironmentCuboid:
+    name: str
+    xyz: tuple[float, float, float]
+    wxyz: tuple[float, float, float, float]
+    dims: tuple[float, float, float]
+    color: tuple[int, int, int]
+
+
+@dataclass(frozen=True)
+class EnvironmentPlacement:
+    cuboid_name: str
+    target_xyz: tuple[float, float, float]
+    workspace_x_bounds: tuple[float, float]
+    workspace_y_bounds: tuple[float, float]
+    surface_z: float
+
+
+@dataclass(frozen=True)
+class EnvironmentSpec:
+    name: str
+    cuboids: tuple[EnvironmentCuboid, ...]
+    placements: tuple[EnvironmentPlacement, ...]
+    target_xyz: tuple[float, float, float]
+    workspace_x_bounds: tuple[float, float]
+    workspace_y_bounds: tuple[float, float]
+    placement_cuboid_name: str
+    placement_surface_z: float
 
 
 def rotation_geodesic_error(R1: torch.Tensor, R2: torch.Tensor) -> torch.Tensor:
@@ -121,6 +172,164 @@ def clear_handles(handles):
             pass
 
 
+def _base_environment_xy() -> tuple[float, float]:
+    table_pose = config.OBJECT_TABLE_POSE.astype(np.float32)
+    return float(table_pose[0, 3]), float(table_pose[1, 3])
+
+
+def _table_dims() -> tuple[float, float, float]:
+    dims = config.OBJECT_TABLE_DIM.astype(np.float32)
+    return float(dims[0]), float(dims[1]), float(dims[2])
+
+
+def _table_floor_z() -> float:
+    table_pose = config.OBJECT_TABLE_POSE.astype(np.float32)
+    table_dims = config.OBJECT_TABLE_DIM.astype(np.float32)
+    return float(table_pose[2, 3] - table_dims[2] * 0.5)
+
+
+def _table_dims_for_surface(surface_z: float) -> tuple[float, float, float]:
+    dim_x, dim_y, _dim_z = _table_dims()
+    thickness = max(float(surface_z) - _table_floor_z(), 1.0e-3)
+    return dim_x, dim_y, thickness
+
+
+def _bounds_for_cuboid(
+    cuboid: EnvironmentCuboid,
+    *,
+    x_buffer_from_edge: float = 0.15,
+    y_buffer_from_edge: float = 0.25,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    x, y, _z = cuboid.xyz
+    dim_x, dim_y, _dim_z = cuboid.dims
+    x_bounds = (
+        float(x - dim_x * 0.5 + x_buffer_from_edge),
+        float(x + dim_x * 0.5 - x_buffer_from_edge),
+    )
+    y_bounds = (
+        float(y - dim_y * 0.5 + y_buffer_from_edge),
+        float(y + dim_y * 0.5 - y_buffer_from_edge),
+    )
+    return x_bounds, y_bounds
+
+
+def _cuboid_at_surface(
+    *,
+    name: str,
+    surface_z: float,
+    dims: tuple[float, float, float],
+    color: tuple[int, int, int],
+) -> EnvironmentCuboid:
+    x, y = _base_environment_xy()
+    thickness = float(dims[2])
+    return EnvironmentCuboid(
+        name=name,
+        xyz=(x, y, float(surface_z) - thickness * 0.5),
+        wxyz=(1.0, 0.0, 0.0, 0.0),
+        dims=dims,
+        color=color,
+    )
+
+
+def _cuboid_at_xy_surface(
+    *,
+    name: str,
+    x: float,
+    y: float,
+    surface_z: float,
+    dims: tuple[float, float, float],
+    color: tuple[int, int, int],
+) -> EnvironmentCuboid:
+    thickness = float(dims[2])
+    return EnvironmentCuboid(
+        name=name,
+        xyz=(float(x), float(y), float(surface_z) - thickness * 0.5),
+        wxyz=(1.0, 0.0, 0.0, 0.0),
+        dims=dims,
+        color=color,
+    )
+
+
+def _placement_for_cuboid(cuboid: EnvironmentCuboid) -> EnvironmentPlacement:
+    x_bounds, y_bounds = _bounds_for_cuboid(cuboid)
+    x, y, _ = cuboid.xyz
+    surface_z = float(cuboid.xyz[2] + cuboid.dims[2] * 0.5)
+    return EnvironmentPlacement(
+        cuboid_name=cuboid.name,
+        target_xyz=(x, y, surface_z),
+        workspace_x_bounds=x_bounds,
+        workspace_y_bounds=y_bounds,
+        surface_z=surface_z,
+    )
+
+
+def build_environment_spec(name: str) -> EnvironmentSpec:
+    """Build the visual and planner geometry for a named environment preset."""
+
+    if name not in ENVIRONMENT_NAMES:
+        raise ValueError(f"Unknown environment {name!r}; expected one of {ENVIRONMENT_NAMES}")
+
+    if name.startswith("table-"):
+        surface_z = TABLE_SURFACE_HEIGHTS[name]
+        table = _cuboid_at_surface(
+            name=name,
+            surface_z=surface_z,
+            dims=_table_dims_for_surface(surface_z),
+            color=(139, 94, 60),
+        )
+        placement = _placement_for_cuboid(table)
+        return EnvironmentSpec(
+            name=name,
+            cuboids=(table,),
+            placements=(placement,),
+            target_xyz=placement.target_xyz,
+            workspace_x_bounds=placement.workspace_x_bounds,
+            workspace_y_bounds=placement.workspace_y_bounds,
+            placement_cuboid_name=placement.cuboid_name,
+            placement_surface_z=placement.surface_z,
+        )
+
+    shelf_layout = SHELF_LAYOUTS[name]
+    cuboids = tuple(
+        _cuboid_at_xy_surface(
+            name=f"{name}-shelf-{shelf_idx + 1}",
+            x=x,
+            y=y,
+            surface_z=surface_z,
+            dims=SHELF_DIMS,
+            color=(96, 125, 139),
+        )
+        for shelf_idx, (x, y, surface_z) in enumerate(shelf_layout)
+    )
+    placement_idx = 0 if name == "shelves-1" else 1
+    placements = tuple(_placement_for_cuboid(cuboid) for cuboid in cuboids)
+    placement = placements[placement_idx]
+    return EnvironmentSpec(
+        name=name,
+        cuboids=cuboids,
+        placements=placements,
+        target_xyz=placement.target_xyz,
+        workspace_x_bounds=placement.workspace_x_bounds,
+        workspace_y_bounds=placement.workspace_y_bounds,
+        placement_cuboid_name=placement.cuboid_name,
+        placement_surface_z=placement.surface_z,
+    )
+
+
+def environment_obstacles_to_planner_kwargs(environment: EnvironmentSpec) -> dict[str, list[dict[str, object]]]:
+    return {
+        "obstacle_cuboids": [
+            {
+                "name": cuboid.name,
+                "xyz": np.asarray(cuboid.xyz, dtype=np.float32),
+                "wxyz": np.asarray(cuboid.wxyz, dtype=np.float32),
+                "dims": np.asarray(cuboid.dims, dtype=np.float32),
+            }
+            for cuboid in environment.cuboids
+        ]
+    }
+
+
 def get_table_world_pose_and_dims() -> tuple[np.ndarray, np.ndarray]:
     table_pose = config.OBJECT_TABLE_POSE.astype(np.float32).copy()
     table_dims = config.OBJECT_TABLE_DIM.astype(np.float32).copy()
@@ -133,17 +342,9 @@ def get_table_pose_and_dims() -> tuple[np.ndarray, np.ndarray]:
     return table_center, table_dims
 
 
-def get_workspace_bounds() -> tuple[tuple[float, float], tuple[float, float]]:
-    table_center, table_dims = get_table_pose_and_dims()
-    x_buffer_from_edge = 0.15
-    y_buffer_from_edge = 0.25
-
-    x_bounds = (
-        float(table_center[0] - table_dims[0] * 0.5 + x_buffer_from_edge),
-        float(table_center[0] + table_dims[0] * 0.5 - x_buffer_from_edge),
-    )
-    y_bounds = (
-        float(table_center[1] - table_dims[1] * 0.5 + y_buffer_from_edge),
-        float(table_center[1] + table_dims[1] * 0.5 - y_buffer_from_edge),
-    )
-    return x_bounds, y_bounds
+def get_workspace_bounds(
+    environment: EnvironmentSpec | None = None,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    if environment is None:
+        environment = build_environment_spec(DEFAULT_ENVIRONMENT_NAME)
+    return environment.workspace_x_bounds, environment.workspace_y_bounds

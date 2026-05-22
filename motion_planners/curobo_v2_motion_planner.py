@@ -313,6 +313,7 @@ class CuroboMotionPlanner:
         table_xyz=None,
         table_wxyz=None,
         table_dims=None,
+        obstacle_cuboids=None,
     ) -> tuple[Scene, dict[str, list[dict[str, object]]]]:
         xyz = torch.as_tensor(xyz, dtype=torch.float32).reshape(-1)
         wxyz = torch.as_tensor(wxyz, dtype=torch.float32).reshape(-1)
@@ -347,8 +348,41 @@ class CuroboMotionPlanner:
                 }
             ]
         }
-        cuboids = None
-        if table_xyz is not None and table_dims is not None:
+        cuboid_specs = []
+        if obstacle_cuboids is not None:
+            for cuboid_idx, cuboid in enumerate(obstacle_cuboids):
+                if isinstance(cuboid, Cuboid):
+                    cuboid_specs.append(cuboid)
+                    continue
+
+                name = str(cuboid.get("name", f"cuboid_{cuboid_idx}"))
+                if "pose" in cuboid:
+                    pose = [float(v) for v in torch.as_tensor(cuboid["pose"], dtype=torch.float32).reshape(-1)]
+                    if len(pose) != 7:
+                        raise ValueError(f"Cuboid pose must have 7 values, got {pose}")
+                else:
+                    cuboid_position = cuboid.get("xyz")
+                    if cuboid_position is None:
+                        cuboid_position = cuboid.get("position")
+                    if cuboid_position is None:
+                        raise ValueError(f"Cuboid {name!r} is missing xyz/position")
+                    cuboid_xyz = torch.as_tensor(cuboid_position, dtype=torch.float32).reshape(-1)
+                    cuboid_wxyz = torch.as_tensor(
+                        cuboid.get("wxyz", [1.0, 0.0, 0.0, 0.0]),
+                        dtype=torch.float32,
+                    ).reshape(-1)
+                    pose = [
+                        float(cuboid_xyz[0].item()),
+                        float(cuboid_xyz[1].item()),
+                        float(cuboid_xyz[2].item()),
+                        float(cuboid_wxyz[0].item()),
+                        float(cuboid_wxyz[1].item()),
+                        float(cuboid_wxyz[2].item()),
+                        float(cuboid_wxyz[3].item()),
+                    ]
+                dims = [float(v.item()) for v in torch.as_tensor(cuboid["dims"], dtype=torch.float32).reshape(-1)]
+                cuboid_specs.append(Cuboid(name=name, pose=pose, dims=dims))
+        elif table_xyz is not None and table_dims is not None:
             table_xyz = torch.as_tensor(table_xyz, dtype=torch.float32).reshape(-1)
             if table_wxyz is None:
                 table_wxyz = [1.0, 0.0, 0.0, 0.0]
@@ -367,16 +401,17 @@ class CuroboMotionPlanner:
                 ],
                 dims=[float(v.item()) for v in table_dims],
             )
-            cuboids = [table]
-            world_cfg_dict["cuboid"] = [
-                {
-                    "name": table.name,
-                    "pose": list(table.pose),
-                    "dims": list(table.dims),
-                }
-            ]
-        else:
-            world_cfg_dict["cuboid"] = []
+            cuboid_specs.append(table)
+
+        cuboids = cuboid_specs or None
+        world_cfg_dict["cuboid"] = [
+            {
+                "name": cuboid.name,
+                "pose": list(cuboid.pose),
+                "dims": list(cuboid.dims),
+            }
+            for cuboid in cuboid_specs
+        ]
         scene = Scene(mesh=[mesh], cuboid=cuboids)
         return scene, world_cfg_dict
 
@@ -844,6 +879,7 @@ class CuroboMotionPlanner:
         table_xyz=None,
         table_wxyz=None,
         table_dims=None,
+        obstacle_cuboids=None,
     ):
         self._scene, self.world_cfg_dict = self._build_world_scene(
             mesh_path,
@@ -853,6 +889,7 @@ class CuroboMotionPlanner:
             table_xyz=table_xyz,
             table_wxyz=table_wxyz,
             table_dims=table_dims,
+            obstacle_cuboids=obstacle_cuboids,
         )
         self.world_cfg_list = [copy.deepcopy(self.world_cfg_dict) for _ in range(self.batch_size)]
         self._locked_hand_q = None
@@ -914,6 +951,7 @@ class CuroboMotionPlanner:
         table_xyz=None,
         table_wxyz=None,
         table_dims=None,
+        obstacle_cuboids=None,
     ):
         self.initialize_hand_collision_checker()
         self._hand_world_scene, _ = self._build_world_scene(
@@ -924,6 +962,7 @@ class CuroboMotionPlanner:
             table_xyz=table_xyz,
             table_wxyz=table_wxyz,
             table_dims=table_dims,
+            obstacle_cuboids=obstacle_cuboids,
         )
         self._hand_collision_checker.update_world(self._hand_world_scene)
         self._locked_hand_q = None

@@ -74,8 +74,11 @@ from web_vis.ik_custom_mesh_state import make_planning_report_state
 from web_vis.ik_custom_mesh_state import make_preview_state
 from web_vis.ik_custom_mesh_state import make_trajectory_state
 from web_vis.ik_custom_mesh_utils import clear_handles
-from web_vis.ik_custom_mesh_utils import get_table_world_pose_and_dims
-from web_vis.ik_custom_mesh_utils import get_workspace_bounds
+from web_vis.ik_custom_mesh_utils import DEFAULT_ENVIRONMENT_NAME
+from web_vis.ik_custom_mesh_utils import ENVIRONMENT_NAMES
+from web_vis.ik_custom_mesh_utils import EnvironmentSpec
+from web_vis.ik_custom_mesh_utils import build_environment_spec
+from web_vis.ik_custom_mesh_utils import environment_obstacles_to_planner_kwargs
 from web_vis.ik_custom_mesh_utils import list_object_mesh_paths
 from web_vis.ik_custom_mesh_utils import load_target_mesh
 from web_vis.ik_custom_mesh_utils import object_mesh_display_name
@@ -246,16 +249,34 @@ def main():
 
     server.scene.add_grid("/grid", width=2, height=2, position=(0, 0, 0))
 
-    table_pose, table_dims = get_table_world_pose_and_dims()
-    table_center = table_pose[:3, 3].copy()
-    table_wxyz = trimesh.transformations.quaternion_from_matrix(table_pose).astype(np.float32)
-    planner_table_kwargs = {
-        "table_xyz": table_center.copy(),
-        "table_wxyz": table_wxyz.copy(),
-        "table_dims": table_dims.copy(),
+    environment_state: dict[str, object] = {
+        "spec": build_environment_spec(DEFAULT_ENVIRONMENT_NAME),
+        "handles": [],
     }
-    table_top_z = float(table_center[2] + table_dims[2] * 0.5)
-    x_bounds, y_bounds = get_workspace_bounds()
+
+    def active_environment() -> EnvironmentSpec:
+        return environment_state["spec"]  # type: ignore[return-value]
+
+    def active_planner_environment_kwargs() -> dict[str, list[dict[str, object]]]:
+        return environment_obstacles_to_planner_kwargs(active_environment())
+
+    def render_environment(environment: EnvironmentSpec) -> None:
+        clear_handles(environment_state["handles"])
+        environment_handles = []
+        for cuboid in environment.cuboids:
+            environment_handles.append(
+                server.scene.add_box(
+                    f"/environment/{cuboid.name}",
+                    color=cuboid.color,
+                    dimensions=tuple(float(v) for v in cuboid.dims),
+                    wxyz=tuple(float(v) for v in cuboid.wxyz),
+                    position=tuple(float(v) for v in cuboid.xyz),
+                )
+            )
+        environment_state["handles"] = environment_handles
+
+    render_environment(active_environment())
+    initial_target_xyz = active_environment().target_xyz
     pose_sampler = qmc.Halton(d=2)
 
     motion_planner = CuroboMotionPlanner(batch_size=trajectory_plan_batch_size)
@@ -307,15 +328,7 @@ def main():
     mesh_handle = server.scene.add_mesh_trimesh(
         "/target_mesh",
         mesh=mesh,
-        position=(float(table_center[0]), float(table_center[1]), table_top_z),
-    )
-
-    server.scene.add_box(
-        "/table",
-        color=(139, 94, 60),
-        dimensions=tuple(float(v) for v in table_dims),
-        wxyz=tuple(float(v) for v in table_wxyz),
-        position=tuple(float(v) for v in table_center),
+        position=tuple(float(v) for v in initial_target_xyz),
     )
 
     model_runtime = load_generator_and_evaluator(GENERATOR_MODEL_PATH, EVALUATOR_MODEL_PATH, device)
@@ -391,6 +404,11 @@ def main():
         gui_example_both_hands_description = server.gui.add_html("")
     with environment_tab:
         with server.gui.add_folder("Environment Controls"):
+            gui_environment = server.gui.add_dropdown(
+                "Environment",
+                list(ENVIRONMENT_NAMES),
+                initial_value=active_environment().name,
+            )
             gui_object_mesh = server.gui.add_dropdown(
                 "Object Mesh",
                 object_mesh_labels,
@@ -400,7 +418,7 @@ def main():
         with server.gui.add_folder("Object Pose"):
             gui_target_xyz = server.gui.add_vector3(
                 "Target XYZ",
-                initial_value=(0.5, 0.5, 0.5),
+                initial_value=tuple(float(v) for v in active_environment().target_xyz),
                 step=0.01,
             )
             gui_target_rpy = server.gui.add_vector3(
@@ -659,16 +677,17 @@ def main():
                 wxyz=tuple(float(v) for v in object_wxyz),
             )
         )
-        environment_handles.append(
-            server.scene.add_box(
-                f"{planning_report_root_name}/collision_environment/table",
-                color=(255, 64, 64),
-                dimensions=tuple(float(v) for v in table_dims),
-                wxyz=tuple(float(v) for v in table_wxyz),
-                position=tuple(float(v) for v in table_center),
-                opacity=0.2,
+        for cuboid in active_environment().cuboids:
+            environment_handles.append(
+                server.scene.add_box(
+                    f"{planning_report_root_name}/collision_environment/{cuboid.name}",
+                    color=(255, 64, 64),
+                    dimensions=tuple(float(v) for v in cuboid.dims),
+                    wxyz=tuple(float(v) for v in cuboid.wxyz),
+                    position=tuple(float(v) for v in cuboid.xyz),
+                    opacity=0.2,
+                )
             )
-        )
 
         collision_sphere_handles: list[object] = []
         colliding_handles: list[object] = []
@@ -1661,7 +1680,7 @@ def main():
             xyz,
             wxyz,
             scale=args.mesh_scale,
-            **planner_table_kwargs,
+            **active_planner_environment_kwargs(),
         )
         return validator
 
@@ -1678,7 +1697,7 @@ def main():
             xyz,
             wxyz,
             scale=args.mesh_scale,
-            **planner_table_kwargs,
+            **active_planner_environment_kwargs(),
         )
         return validator
 
@@ -1694,14 +1713,14 @@ def main():
             xyz,
             wxyz,
             scale=args.mesh_scale,
-            **planner_table_kwargs,
+            **active_planner_environment_kwargs(),
         )
         motion_planner.update_hand_collision_world_with_mesh(
             str(mesh_path),
             xyz,
             wxyz,
             scale=args.mesh_scale,
-            **planner_table_kwargs,
+            **active_planner_environment_kwargs(),
         )
 
     def trajectory_has_hand_object_collision(
@@ -2059,18 +2078,45 @@ def main():
             source_indices = torch.zeros((0,), dtype=torch.long)
         return traj_pos_all, traj_vel_all, success_all, diagnostics_all, source_indices, rejected_trajectories
 
+    def select_environment(environment_name: str) -> None:
+        previous_environment = active_environment()
+        if environment_name == previous_environment.name:
+            return
+
+        try:
+            next_environment = build_environment_spec(environment_name)
+        except ValueError as exc:
+            gui_environment.value = previous_environment.name
+            set_status(f"Status: {exc}", "#dc2626")
+            return
+
+        set_status(f"Status: switching environment to {next_environment.name}...", "#ca8a04")
+        environment_state["spec"] = next_environment
+        render_environment(next_environment)
+        gui_target_xyz.value = tuple(float(v) for v in next_environment.target_xyz)
+        update_mesh_pose_from_gui()
+        invalidate_candidate_preview_cache()
+        reset_robot_state()
+        warm_up_curobo()
+
     def randomize_object_pose() -> None:
-        """Sample a new object pose on the tabletop using the data-collection workspace bounds."""
+        """Sample a new object pose on the active environment placement surface."""
+        environment = active_environment()
+        placement_idx = int(rng.integers(len(environment.placements)))
+        placement = environment.placements[placement_idx]
+        x_bounds = placement.workspace_x_bounds
+        y_bounds = placement.workspace_y_bounds
+        surface_z = placement.surface_z
         xy = qmc.scale(pose_sampler.random(n=1), [x_bounds[0], y_bounds[0]], [x_bounds[1], y_bounds[1]])[0]
         yaw = float(rng.uniform(0.0, 2.0 * np.pi))
 
-        gui_target_xyz.value = (float(xy[0]), float(xy[1]), table_top_z)
+        gui_target_xyz.value = (float(xy[0]), float(xy[1]), surface_z)
         gui_target_rpy.value = (0.0, 0.0, yaw)
         update_mesh_pose_from_gui()
         reset_robot_state()
         set_status(
-            f"Status: randomized pose to ({xy[0]:.2f}, {xy[1]:.2f}, {table_top_z:.2f}), "
-            f"yaw={yaw:.2f}; robot reset to initial configuration",
+            f"Status: randomized pose to ({xy[0]:.2f}, {xy[1]:.2f}, {surface_z:.2f}), "
+            f"on {placement.cuboid_name}, yaw={yaw:.2f}; robot reset to initial configuration",
             "#16a34a",
         )
 
@@ -2131,6 +2177,10 @@ def main():
 
         return J
 
+    @gui_environment.on_update
+    def _(_):
+        select_environment(str(gui_environment.value))
+
     @gui_object_mesh.on_update
     def _(_):
         select_object_mesh(str(gui_object_mesh.value))
@@ -2178,7 +2228,7 @@ def main():
             b_xyz,
             b_wxyz,
             scale=args.mesh_scale,
-            **planner_table_kwargs,
+            **active_planner_environment_kwargs(),
         )
 
         object_T_np = object_T_rf[0].detach().cpu().numpy().astype(np.float32)
@@ -2206,7 +2256,7 @@ def main():
             b_xyz,
             b_wxyz,
             scale=args.mesh_scale,
-            **planner_table_kwargs,
+            **active_planner_environment_kwargs(),
         )
         collision_validator = build_fresh_hand_collision_validator(preview_state["object_T_world_np"])
 
@@ -2880,6 +2930,7 @@ def main():
             output_path,
             example_index=np.asarray(int(example_index), dtype=np.int64),
             example_count=np.asarray(SAVED_EXAMPLE_BATCH_SIZE, dtype=np.int64),
+            environment_name=np.asarray(active_environment().name),
             object_mesh_label=np.asarray(current_object_mesh_label),
             object_mesh_path=np.asarray(str(mesh_path)),
             target_xyz=np.asarray(gui_target_xyz.value, dtype=np.float32),
@@ -2951,6 +3002,13 @@ def main():
         with np.load(path, allow_pickle=False) as data:
             saved_label = str(data["object_mesh_label"].item())
             saved_mesh_path = Path(str(data["object_mesh_path"].item())).resolve()
+            saved_environment_name = (
+                str(data["environment_name"].item())
+                if "environment_name" in data.files
+                else DEFAULT_ENVIRONMENT_NAME
+            )
+            if saved_environment_name not in ENVIRONMENT_NAMES:
+                raise ValueError(f"Saved example references unknown environment: {saved_environment_name}")
             if saved_label in object_mesh_options_by_label:
                 mesh_label = saved_label
             else:
@@ -2963,6 +3021,8 @@ def main():
                     raise FileNotFoundError(f"Saved example mesh is unavailable: {saved_mesh_path}")
                 mesh_label = matching_labels[0]
 
+            select_environment(saved_environment_name)
+            gui_environment.value = active_environment().name
             select_object_mesh(mesh_label)
             gui_object_mesh.value = current_object_mesh_label
             gui_target_xyz.value = tuple(float(v) for v in np.asarray(data["target_xyz"], dtype=np.float32))

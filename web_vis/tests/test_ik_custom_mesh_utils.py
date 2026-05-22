@@ -3,7 +3,11 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from web_vis.ik_custom_mesh_utils import ENVIRONMENT_NAMES
+from web_vis.ik_custom_mesh_utils import SHELF_LATERAL_CLEARANCE
+from web_vis.ik_custom_mesh_utils import build_environment_spec
 from web_vis.ik_custom_mesh_utils import clear_handles
+from web_vis.ik_custom_mesh_utils import environment_obstacles_to_planner_kwargs
 from web_vis.ik_custom_mesh_utils import get_joint_limits
 from web_vis.ik_custom_mesh_utils import list_object_mesh_paths
 from web_vis.ik_custom_mesh_utils import noisy_seed
@@ -87,3 +91,66 @@ def test_object_mesh_display_name_prefers_relative_object_mesh_labels(tmp_path) 
 
     assert object_mesh_display_name(mesh_path, tmp_path) == "cup.obj"
     assert object_mesh_display_name(external_path, tmp_path) == str(external_path.resolve())
+
+
+def test_environment_presets_have_expected_names_and_table_heights() -> None:
+    assert ENVIRONMENT_NAMES == ("table-low", "table-mid", "table-high", "shelves-1", "shelves-2")
+
+    table_low = build_environment_spec("table-low")
+    table_mid = build_environment_spec("table-mid")
+    table_high = build_environment_spec("table-high")
+
+    assert len(table_low.cuboids) == 1
+    assert len(table_mid.cuboids) == 1
+    assert len(table_high.cuboids) == 1
+    assert table_low.placement_surface_z < table_mid.placement_surface_z < table_high.placement_surface_z
+    assert table_low.cuboids[0].dims[2] < table_mid.cuboids[0].dims[2] < table_high.cuboids[0].dims[2]
+    assert np.isclose(table_low.cuboids[0].xyz[2] - table_low.cuboids[0].dims[2] * 0.5, 0.0)
+    assert np.isclose(table_mid.cuboids[0].xyz[2] - table_mid.cuboids[0].dims[2] * 0.5, 0.0)
+    assert np.isclose(table_high.cuboids[0].xyz[2] - table_high.cuboids[0].dims[2] * 0.5, 0.0)
+    assert table_low.target_xyz[2] == table_low.placement_surface_z
+    assert table_mid.target_xyz[2] == table_mid.placement_surface_z
+    assert table_high.target_xyz[2] == table_high.placement_surface_z
+
+
+def test_shelf_presets_have_expected_counts_and_clearance() -> None:
+    shelves_1 = build_environment_spec("shelves-1")
+    shelves_2 = build_environment_spec("shelves-2")
+
+    assert len(shelves_1.cuboids) == 2
+    assert len(shelves_2.cuboids) == 3
+    assert len(shelves_1.placements) == 2
+    assert len(shelves_2.placements) == 3
+    assert shelves_1.placement_cuboid_name == "shelves-1-shelf-1"
+    assert shelves_2.placement_cuboid_name == "shelves-2-shelf-2"
+    assert [placement.cuboid_name for placement in shelves_1.placements] == [
+        "shelves-1-shelf-1",
+        "shelves-1-shelf-2",
+    ]
+    assert [placement.cuboid_name for placement in shelves_2.placements] == [
+        "shelves-2-shelf-1",
+        "shelves-2-shelf-2",
+        "shelves-2-shelf-3",
+    ]
+
+    for environment in (shelves_1, shelves_2):
+        for first, second in zip(environment.cuboids, environment.cuboids[1:]):
+            first_y_max = first.xyz[1] + first.dims[1] * 0.5
+            second_y_min = second.xyz[1] - second.dims[1] * 0.5
+            assert second_y_min - first_y_max >= SHELF_LATERAL_CLEARANCE
+        assert environment.target_xyz[2] == environment.placement_surface_z
+
+
+def test_environment_obstacles_to_planner_kwargs_exports_all_cuboids() -> None:
+    environment = build_environment_spec("shelves-2")
+
+    kwargs = environment_obstacles_to_planner_kwargs(environment)
+
+    assert list(kwargs) == ["obstacle_cuboids"]
+    assert [cuboid["name"] for cuboid in kwargs["obstacle_cuboids"]] == [
+        "shelves-2-shelf-1",
+        "shelves-2-shelf-2",
+        "shelves-2-shelf-3",
+    ]
+    assert all(cuboid["xyz"].dtype == np.float32 for cuboid in kwargs["obstacle_cuboids"])
+    assert all(cuboid["dims"].dtype == np.float32 for cuboid in kwargs["obstacle_cuboids"])
