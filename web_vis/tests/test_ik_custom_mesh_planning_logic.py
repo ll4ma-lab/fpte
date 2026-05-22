@@ -7,6 +7,7 @@ import torch
 
 from web_vis.ik_custom_mesh_planning_logic import build_after_planning_report_rows
 from web_vis.ik_custom_mesh_planning_logic import build_after_planning_improvement_summary
+from web_vis.ik_custom_mesh_planning_logic import build_after_planning_improvement_summaries
 from web_vis.ik_custom_mesh_planning_logic import build_after_row_lookup
 from web_vis.ik_custom_mesh_planning_logic import build_after_status_lookup
 from web_vis.ik_custom_mesh_planning_logic import build_before_planning_report_rows
@@ -254,6 +255,30 @@ def test_after_planning_improvement_summary_requires_strict_postplanning_gain() 
         )
         is None
     )
+
+
+def test_after_planning_improvement_summaries_return_all_strict_gains() -> None:
+    entries_to_plan = [
+        {"idx": 10},
+        {"idx": 20},
+        {"idx": 30},
+        {"idx": 40},
+    ]
+    planned_entries = [
+        {"idx": 10},
+        {"idx": 30},
+        {"idx": 40},
+    ]
+
+    summaries = build_after_planning_improvement_summaries(
+        entries_to_plan,
+        before_success_rates=np.array([0.99, 0.94, 0.91, 0.83], dtype=np.float32),
+        planned_entries=planned_entries,
+        after_success_rates=np.array([0.72, 0.91, 0.86], dtype=np.float32),
+    )
+
+    assert [summary["grasp_id"] for summary in summaries] == [30, 40]
+    assert all(summary["grasp_id2"] == 10 for summary in summaries)
 
 
 def test_finalize_chunk_plan_outcome_separates_accepts_from_rejections() -> None:

@@ -345,6 +345,21 @@ def build_after_planning_improvement_summary(
     planned_entries: Sequence[dict[str, object]],
     after_success_rates: np.ndarray,
 ) -> dict[str, object] | None:
+    summaries = build_after_planning_improvement_summaries(
+        entries_to_plan,
+        before_success_rates,
+        planned_entries,
+        after_success_rates,
+    )
+    return summaries[0] if summaries else None
+
+
+def build_after_planning_improvement_summaries(
+    entries_to_plan: Sequence[dict[str, object]],
+    before_success_rates: np.ndarray,
+    planned_entries: Sequence[dict[str, object]],
+    after_success_rates: np.ndarray,
+) -> list[dict[str, object]]:
     before_success_rates = np.asarray(before_success_rates, dtype=np.float32)
     after_success_rates = np.asarray(after_success_rates, dtype=np.float32)
     entry_count = len(entries_to_plan)
@@ -358,7 +373,7 @@ def build_after_planning_improvement_summary(
             f"Expected {planned_count} after-planning success rates, got shape {after_success_rates.shape}"
         )
     if planned_count == 0:
-        return None
+        return []
 
     before_rank_lookup = {
         int(entries_to_plan[entry_order_index]["idx"]): rank
@@ -371,31 +386,35 @@ def build_after_planning_improvement_summary(
     if missing_candidate_ids:
         raise ValueError(f"Planned candidate ids missing from before-planning entries: {missing_candidate_ids}")
 
-    selected_after_index = int(np.argmax(after_success_rates))
-    selected_candidate_id = planned_candidate_ids[selected_after_index]
-    selected_rank = before_rank_lookup[selected_candidate_id]
-    selected_after_success = float(after_success_rates[selected_after_index])
-
     traditional_candidate_id = min(planned_candidate_ids, key=lambda candidate_id: before_rank_lookup[candidate_id])
     traditional_rank = before_rank_lookup[traditional_candidate_id]
     traditional_after_index = planned_candidate_ids.index(traditional_candidate_id)
     traditional_after_success = float(after_success_rates[traditional_after_index])
 
-    if selected_candidate_id == traditional_candidate_id:
-        return None
-    if traditional_rank >= selected_rank:
-        return None
-    if traditional_after_success >= selected_after_success:
-        return None
+    summaries: list[dict[str, object]] = []
+    for selected_after_index in np.argsort(after_success_rates)[::-1].tolist():
+        selected_candidate_id = planned_candidate_ids[int(selected_after_index)]
+        selected_rank = before_rank_lookup[selected_candidate_id]
+        selected_after_success = float(after_success_rates[int(selected_after_index)])
 
-    return {
-        "grasp_id": selected_candidate_id,
-        "rank_id": selected_rank,
-        "grasp_id2": traditional_candidate_id,
-        "rank_id2": traditional_rank,
-        "estimated_grasp_success_post_planning_for_grasp_id2": traditional_after_success,
-        "estimated_grasp_success_post_planning_for_the_grasp_id": selected_after_success,
-    }
+        if selected_candidate_id == traditional_candidate_id:
+            continue
+        if traditional_rank >= selected_rank:
+            continue
+        if traditional_after_success >= selected_after_success:
+            continue
+
+        summaries.append(
+            {
+                "grasp_id": selected_candidate_id,
+                "rank_id": selected_rank,
+                "grasp_id2": traditional_candidate_id,
+                "rank_id2": traditional_rank,
+                "estimated_grasp_success_post_planning_for_grasp_id2": traditional_after_success,
+                "estimated_grasp_success_post_planning_for_the_grasp_id": selected_after_success,
+            }
+        )
+    return summaries
 
 
 def build_before_planning_report_rows(

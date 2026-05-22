@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 import threading
 import time
@@ -52,7 +53,7 @@ from web_vis.ik_custom_mesh_candidate_logic import filter_entries_by_collision_m
 from web_vis.ik_custom_mesh_collision_viz import compute_curobo_collision_spheres_for_q
 from web_vis.ik_custom_mesh_collision_viz import compute_yaml_collision_spheres_for_q
 from web_vis.ik_custom_mesh_gui_utils import restore_cached_candidate_preview
-from web_vis.ik_custom_mesh_planning_logic import build_after_planning_improvement_summary
+from web_vis.ik_custom_mesh_planning_logic import build_after_planning_improvement_summaries
 from web_vis.ik_custom_mesh_planning_logic import build_after_planning_report_rows
 from web_vis.ik_custom_mesh_planning_logic import build_after_row_lookup
 from web_vis.ik_custom_mesh_planning_logic import build_after_status_lookup
@@ -90,8 +91,44 @@ DEBUG_TRAJECTORY_DUMP_PATH = Path(__file__).with_name("latest_trajectory_debug.n
 REJECTED_TRAJECTORY_DUMP_PATH = Path(__file__).with_name("latest_rejected_trajectory_debug.npz")
 REJECTED_TRAJECTORY_SUMMARY_DUMP_PATH = Path(__file__).with_name("latest_rejected_trajectory_summary.npz")
 PLAN_ATTEMPT_DUMP_PATH = Path(__file__).with_name("latest_compute_grasp_trajectory_debug.npz")
-SAVED_EXAMPLE_PATH = Path(__file__).with_name("saved_example.npz")
+LEGACY_SAVED_EXAMPLE_PATH = Path(__file__).with_name("saved_example.npz")
+SAVED_EXAMPLE_BATCH_SIZE = 20
+SAVED_EXAMPLES_DIR = Path(__file__).with_name("saved_examples")
+PENDING_SAVED_EXAMPLES_DIR = SAVED_EXAMPLES_DIR / "pending"
 TOP_RANK_COUNT = 3
+
+
+def saved_example_path(index: int, *, directory: Path = SAVED_EXAMPLES_DIR) -> Path:
+    if not 0 <= int(index) < SAVED_EXAMPLE_BATCH_SIZE:
+        raise ValueError(f"Saved example index must be in [0, {SAVED_EXAMPLE_BATCH_SIZE})")
+    return directory / f"example_{int(index) + 1:02d}.npz"
+
+
+def list_saved_example_paths(*, directory: Path = SAVED_EXAMPLES_DIR) -> list[Path]:
+    paths: list[Path] = []
+    for index in range(SAVED_EXAMPLE_BATCH_SIZE):
+        path = saved_example_path(index, directory=directory)
+        if path.exists():
+            paths.append(path)
+    return paths
+
+
+def complete_saved_example_batch_paths(*, directory: Path = SAVED_EXAMPLES_DIR) -> list[Path]:
+    paths = list_saved_example_paths(directory=directory)
+    return paths if len(paths) == SAVED_EXAMPLE_BATCH_SIZE else []
+
+
+def list_preloaded_saved_example_paths(
+    *,
+    directory: Path = SAVED_EXAMPLES_DIR,
+    legacy_path: Path = LEGACY_SAVED_EXAMPLE_PATH,
+) -> list[Path]:
+    paths = list_saved_example_paths(directory=directory)
+    if paths:
+        return paths
+    if legacy_path.exists():
+        return [legacy_path]
+    return []
 
 
 def validate_fixed_paths() -> None:
@@ -160,7 +197,15 @@ def main():
     parser.add_argument("--mesh_scale", type=float, default=1.0)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--max_sampling_attempts", type=int, default=10_000)
+    parser.add_argument(
+        "--generate_saved_examples",
+        action="store_true",
+        help="Generate and save the preloaded example batch, then exit.",
+    )
     args = parser.parse_args()
+
+    if args.generate_saved_examples:
+        logging.getLogger("curobo").setLevel(logging.ERROR)
 
     validate_fixed_paths()
     if not torch.cuda.is_available():
@@ -277,6 +322,7 @@ def main():
     generator = model_runtime.generator
     evaluator = model_runtime.evaluator
     bps_basis = get_random_basis()
+    initial_saved_example_paths = list_preloaded_saved_example_paths()
 
     gui_tabs = server.gui.add_tab_group()
     example_tab = gui_tabs.add_tab("Example")
@@ -320,8 +366,12 @@ def main():
                     disabled=True,
                 )
     with example_tab:
-        gui_show_example = server.gui.add_button("Show an example")
-        gui_find_example = server.gui.add_button("Find a new example", disabled=True)
+        gui_show_example = server.gui.add_button(
+            "Show an example",
+            disabled=not bool(initial_saved_example_paths),
+        )
+        gui_show_next_example = server.gui.add_button("Show next example", disabled=True)
+        gui_find_example = server.gui.add_button("Find a new example", disabled=bool(initial_saved_example_paths))
         gui_example_search_result = server.gui.add_html(
             "<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>No example search has run yet.</div>"
         )
@@ -429,7 +479,11 @@ def main():
     preview_state = make_preview_state()
     trajectory_state = make_trajectory_state()
     planning_report_state = make_planning_report_state()
-    example_search_state: dict[str, object] = {"thread": None}
+    example_search_state: dict[str, object] = {
+        "thread": None,
+        "example_paths": initial_saved_example_paths,
+        "next_example_index": 0,
+    }
     preview_root_name = "/candidate_grasp_preview"
     planning_report_root_name = "/planning_report_preview"
 
@@ -691,6 +745,25 @@ def main():
         selected_post_success = format_home_summary_value(
             summary["estimated_grasp_success_post_planning_for_the_grasp_id"]
         )
+        traditional_planning_succeeded = bool(summary.get("traditional_planning_succeeded", True))
+        if not traditional_planning_succeeded:
+            return (
+                "<div style='padding:6px 0 0 0; font-size:12px; color:#000000;'>"
+                "<strong>This is an example where our method finds a safe trajectory and the "
+                "traditional pre-planning choice does not.</strong>"
+                "<br><br>"
+                f"<strong>Traditional method would have chosen grasp_id={grasp_id2}, but no safe "
+                "post-planning trajectory was found. Our method executes "
+                f"grasp_id={grasp_id} with post-planning success {selected_post_success}.</strong>"
+                "<br><br>"
+                "Our method (evaluation after planning) found that the best trajectory to execute is to "
+                f"grasp_id = {grasp_id} which using the traditional method had a rank={rank_id}. "
+                "<br><br>"
+                f"The rejected raw traditional trajectory for grasp_id={grasp_id2} is available for diagnostics; "
+                "when replayed, the viewer reports the rejection reason and stops at the detected collision step. "
+                f"The selected grasp has estimated success {selected_post_success}."
+                "</div>"
+            )
         return (
             "<div style='padding:6px 0 0 0; font-size:12px; color:#000000;'>"
             "<strong>This is an example where our method is strictly better than the traditional method.</strong>"
@@ -719,8 +792,21 @@ def main():
         selected_post_success = format_home_summary_percent_number(
             summary["estimated_grasp_success_post_planning_for_the_grasp_id"]
         )
+        traditional_planning_succeeded = bool(summary.get("traditional_planning_succeeded", True))
         green = "#22c55e"
         blue = "#409cff"
+        if not traditional_planning_succeeded:
+            return (
+                "<div style='margin:0; padding:6px 0 0 10px; font-size:12px; color:#000000;'>"
+                f"<span style='color:{green}; font-weight:600;'>Green</span> hand is the selected "
+                f"post-planning grasp and <span style='color:{blue}; font-weight:600;'>blue</span> is "
+                "the highest ranked grasp before planning. "
+                f"The traditional <span style='color:{blue}; font-weight:600;'>blue</span> grasp had no "
+                "safe trajectory. Our method executes the "
+                f"<span style='color:{green}; font-weight:600;'>green</span> grasp "
+                f"(estimated success: {selected_post_success} %)."
+                "</div>"
+            )
         return (
             "<div style='margin:0; padding:6px 0 0 10px; font-size:12px; color:#000000;'>"
             f"<span style='color:{green}; font-weight:600;'>Green</span> hand is the highest ranked grasp "
@@ -871,16 +957,28 @@ def main():
         after_rows: list[dict[str, object]] | None = None,
         traditional_summary: dict[str, object] | None = None,
         after_planning_comparison_summary: dict[str, object] | None = None,
+        after_planning_comparison_summaries: list[dict[str, object]] | None = None,
         comparison_trajectory_lookup: dict[int, np.ndarray] | None = None,
         comparison_hand_lookup: dict[int, dict[str, np.ndarray]] | None = None,
+        comparison_rejection_lookup: dict[int, dict[str, object]] | None = None,
     ) -> None:
         clear_planning_report_handles()
         planning_report_state["before_rows"] = list(before_rows or [])
         planning_report_state["after_rows"] = list(after_rows or [])
         planning_report_state["traditional_summary"] = traditional_summary
         planning_report_state["after_planning_comparison_summary"] = after_planning_comparison_summary
+        fallback_comparison_summaries = (
+            [] if after_planning_comparison_summary is None else [after_planning_comparison_summary]
+        )
+        planning_report_state["after_planning_comparison_summaries"] = list(
+            after_planning_comparison_summaries or fallback_comparison_summaries
+        )
         planning_report_state["comparison_trajectory_lookup"] = dict(comparison_trajectory_lookup or {})
         planning_report_state["comparison_hand_lookup"] = dict(comparison_hand_lookup or {})
+        planning_report_state["comparison_rejection_lookup"] = {
+            int(candidate_id): dict(rejection_row)
+            for candidate_id, rejection_row in (comparison_rejection_lookup or {}).items()
+        }
         gui_before_planning_report.content = before_html_content
         gui_after_planning_report.content = after_html_content
         gui_example_comparison_summary.content = build_after_planning_comparison_html(after_planning_comparison_summary)
@@ -1082,6 +1180,89 @@ def main():
             )
         planning_report_state["selection_handles"] = selection_handles
 
+    def play_rejected_trajectory_with_diagnostics(
+        rejected_q_traj: np.ndarray,
+        *,
+        candidate_id: int,
+        rejected_first_collision_step: int,
+        rejected_collision_source: str,
+        rejected_self_collision: bool,
+        rejected_world_collision: bool,
+        rejected_planner_success: bool,
+        rejected_joint_limit_ok: bool,
+        status_reason: str = "",
+    ) -> None:
+        first_world_collision_step = int(rejected_first_collision_step)
+        collision_source = str(rejected_collision_source)
+        first_collision_step = first_world_collision_step
+        active_self_pair_count = 0
+        self_collision_links: list[str] = []
+        if rejected_self_collision:
+            try:
+                self_collision_step, active_self_pair_count, self_collision_links = compute_first_self_collision_step(
+                    np.asarray(rejected_q_traj, dtype=np.float32)
+                )
+                if (
+                    self_collision_step >= 0
+                    and (first_collision_step < 0 or self_collision_step <= first_collision_step)
+                ):
+                    first_collision_step = self_collision_step
+                    collision_source = "self"
+            except Exception as exc:
+                print(f"[rejected-trajectory] could not recover self-collision details: {exc}")
+        set_trajectory(
+            np.asarray(rejected_q_traj, dtype=np.float32),
+            rejected_first_collision_step=first_collision_step,
+            rejected_collision_source=collision_source,
+            highlight_collision_step=True,
+        )
+        collision_summary = ""
+        if collision_source == "self" and first_collision_step >= 0:
+            links_text = ", ".join(self_collision_links) if self_collision_links else "unknown links"
+            collision_summary = f"self collision; links={links_text}"
+        elif first_collision_step >= 0:
+            collision_summary = f"world collision ({collision_source})"
+        trajectory_state["rejected_collision_summary"] = collision_summary
+        trajectory_state["stop_at_rejected_collision_step"] = first_collision_step >= 0
+        play_trajectory()
+        reason_suffix = f" | {status_reason}" if status_reason else ""
+        diagnostic_suffix = (
+            f" | planner_success={rejected_planner_success} joint_limit_ok={rejected_joint_limit_ok} "
+            f"world_collision={rejected_world_collision} self_collision={rejected_self_collision}"
+        )
+        if collision_source == "self" and first_collision_step >= 0:
+            links_text = ", ".join(self_collision_links) if self_collision_links else "unknown links"
+            set_status(
+                f"Status: replaying rejected trajectory for candidate {int(candidate_id)}; "
+                f"first self-collision step={first_collision_step} "
+                f"(active self-collision constraints={active_self_pair_count}; links={links_text})"
+                f"{diagnostic_suffix}"
+                f"{reason_suffix}",
+                "#dc2626",
+            )
+        elif first_collision_step >= 0:
+            set_status(
+                f"Status: replaying rejected trajectory for candidate {int(candidate_id)}; "
+                f"first world-collision step={first_collision_step} ({collision_source})"
+                f"{diagnostic_suffix}"
+                f"{reason_suffix}",
+                "#dc2626",
+            )
+        elif rejected_self_collision:
+            set_status(
+                f"Status: replaying rejected trajectory for candidate {int(candidate_id)}; "
+                "self-collision was reported but no first self-collision step could be recovered"
+                f"{diagnostic_suffix}"
+                f"{reason_suffix}",
+                "#dc2626",
+            )
+        else:
+            set_status(
+                f"Status: replaying rejected trajectory for candidate {int(candidate_id)}; "
+                f"no collision step was flagged{diagnostic_suffix}{reason_suffix}",
+                "#ca8a04",
+            )
+
     def play_rejected_report_row_trajectory(rank: int) -> None:
         rows = planning_report_state["before_rows"]
         if rank < 0 or rank >= len(rows):
@@ -1098,65 +1279,17 @@ def main():
             return
 
         show_planning_report_row_pair("before", rank)
-        first_world_collision_step = int(row["rejected_first_collision_step"])
-        rejected_self_collision = bool(row.get("rejected_self_collision", False))
-        rejected_world_collision = bool(row.get("rejected_world_collision", False))
-        rejected_planner_success = bool(row.get("rejected_planner_success", False))
-        rejected_joint_limit_ok = bool(row.get("rejected_joint_limit_ok", True))
-        collision_source = str(row.get("rejected_collision_source", "yaml"))
-        first_collision_step = first_world_collision_step
-        active_self_pair_count = 0
-        self_collision_links: list[str] = []
-        if rejected_self_collision:
-            self_collision_step, active_self_pair_count, self_collision_links = compute_first_self_collision_step(
-                np.asarray(rejected_q_traj, dtype=np.float32)
-            )
-            if self_collision_step >= 0 and (first_collision_step < 0 or self_collision_step <= first_collision_step):
-                first_collision_step = self_collision_step
-                collision_source = "self"
-        set_trajectory(
+        play_rejected_trajectory_with_diagnostics(
             np.asarray(rejected_q_traj, dtype=np.float32),
-            rejected_first_collision_step=first_collision_step,
-            rejected_collision_source=collision_source,
-            highlight_collision_step=True,
+            candidate_id=int(row["candidate_id"]),
+            rejected_first_collision_step=int(row["rejected_first_collision_step"]),
+            rejected_collision_source=str(row.get("rejected_collision_source", "yaml")),
+            rejected_self_collision=bool(row.get("rejected_self_collision", False)),
+            rejected_world_collision=bool(row.get("rejected_world_collision", False)),
+            rejected_planner_success=bool(row.get("rejected_planner_success", False)),
+            rejected_joint_limit_ok=bool(row.get("rejected_joint_limit_ok", True)),
+            status_reason=str(row.get("status_reason", "")),
         )
-        collision_summary = ""
-        if collision_source == "self" and first_collision_step >= 0:
-            links_text = ", ".join(self_collision_links) if self_collision_links else "unknown links"
-            collision_summary = f"self collision; links={links_text}"
-        elif first_collision_step >= 0:
-            collision_summary = f"world collision ({collision_source})"
-        trajectory_state["rejected_collision_summary"] = collision_summary
-        trajectory_state["stop_at_rejected_collision_step"] = first_collision_step >= 0
-        play_trajectory()
-        if collision_source == "self" and first_collision_step >= 0:
-            links_text = ", ".join(self_collision_links) if self_collision_links else "unknown links"
-            set_status(
-                f"Status: replaying rejected trajectory for candidate {int(row['candidate_id'])}; "
-                f"first self-collision step={first_collision_step} "
-                f"(active self-collision constraints={active_self_pair_count}; links={links_text}) | "
-                f"planner_success={rejected_planner_success} joint_limit_ok={rejected_joint_limit_ok} "
-                f"world_collision={rejected_world_collision} self_collision={rejected_self_collision}",
-                "#dc2626",
-            )
-        elif first_collision_step >= 0:
-            set_status(
-                f"Status: replaying rejected trajectory for candidate {int(row['candidate_id'])}; "
-                f"first world-collision step={first_collision_step} ({collision_source}) | {row['status_reason']}",
-                "#dc2626",
-            )
-        elif rejected_self_collision:
-            set_status(
-                f"Status: replaying rejected trajectory for candidate {int(row['candidate_id'])}; "
-                "self-collision was reported but no first self-collision step could be recovered",
-                "#dc2626",
-            )
-        else:
-            set_status(
-                f"Status: replaying rejected trajectory for candidate {int(row['candidate_id'])}; "
-                f"no collision step was flagged | {row['status_reason']}",
-                "#ca8a04",
-            )
 
     def jump_to_rejected_collision_step() -> None:
         first_collision_step = trajectory_state["rejected_first_collision_step"]
@@ -1302,6 +1435,61 @@ def main():
         lower = motion_planner.pos_limits[0].to(device=q.device, dtype=q.dtype) + margin
         upper = motion_planner.pos_limits[1].to(device=q.device, dtype=q.dtype) - margin
         return torch.minimum(torch.maximum(q, lower.unsqueeze(0)), upper.unsqueeze(0))
+
+    def warm_up_curobo() -> None:
+        warmup_batch_size = max(1, int(trajectory_plan_batch_size))
+        t0 = time.perf_counter()
+        set_status("Status: warming up cuRobo...", "#ca8a04")
+        gui_run_ik.disabled = True
+
+        try:
+            object_T_world = get_target_pose_from_gui().astype(np.float32)
+            sync_motion_planner_world_from_object_pose(object_T_world)
+
+            q_start_single = torch.as_tensor(current_q, dtype=dtype, device=device).unsqueeze(0)
+            q_start_single = clamp_to_joint_limits(q_start_single)
+            q_goal_single = q_start_single.clone()
+            if q_goal_single.shape[1] > 1:
+                joint_idx = 1
+                lower = motion_planner.pos_limits[0, joint_idx].to(device=device, dtype=dtype) + 0.05
+                upper = motion_planner.pos_limits[1, joint_idx].to(device=device, dtype=dtype) - 0.05
+                if bool(lower < upper):
+                    proposed = q_goal_single[0, joint_idx] + 0.05
+                    q_goal_single[0, joint_idx] = torch.minimum(torch.maximum(proposed, lower), upper)
+
+            target_pose_np = motion_planner.get_fk(q_goal_single, as_T=True, as_np=True)[0]
+            target_palm_xyz_xyzw = torch.as_tensor(
+                matrix_to_xyz_xyzw(target_pose_np),
+                dtype=dtype,
+                device=device,
+            ).unsqueeze(0).repeat(warmup_batch_size, 1)
+            target_preshape_q = q_goal_single[:, 7:].repeat(warmup_batch_size, 1)
+            q_start = q_start_single.repeat(warmup_batch_size, 1)
+
+            motion_planner.hand_env_in_collision_batch(
+                q_start_single[:, 7:],
+                torch.as_tensor(target_pose_np, dtype=dtype, device=device).unsqueeze(0),
+            )
+            motion_planner.config_trajectory_collision_diagnostics_batch(q_start.unsqueeze(1), use_fresh_checker=True)
+            motion_planner.plan_trajectory(
+                target_preshape_q,
+                target_palm_xyz_xyzw,
+                q_start,
+                return_success_flags=True,
+                log_timing=False,
+                return_diagnostics=True,
+            )
+            torch.cuda.synchronize()
+        except Exception as exc:
+            print(f"[startup] cuRobo warm-up failed: {exc}")
+            set_status(f"Status: cuRobo warm-up failed; first plan may still be slow: {exc}", "#dc2626")
+            return
+        finally:
+            gui_run_ik.disabled = False
+
+        elapsed = time.perf_counter() - t0
+        print(f"[startup] cuRobo warm-up completed in {elapsed:.3f}s")
+        set_status(f"Status: cuRobo warmed up in {elapsed:.1f}s", "#16a34a")
 
     def summarize_self_collision_at_step(q_traj: np.ndarray, step_idx: int) -> tuple[int, list[str]]:
         q_traj_t = torch.as_tensor(q_traj, dtype=dtype, device=device)
@@ -1553,6 +1741,72 @@ def main():
             )
             step_collision[step_idx] = bool(np.any(sphere_collision_np))
         return step_collision
+
+    def infer_saved_rejected_trajectory_metadata(q_traj: np.ndarray) -> dict[str, object]:
+        q_traj_np = np.asarray(q_traj, dtype=np.float32)
+        first_world_collision_step = -1
+        world_diagnostic_error = ""
+        try:
+            object_T_world = get_target_pose_from_gui().astype(np.float32)
+            collision_planner = build_fresh_full_collision_validator(object_T_world)
+            world_collision_steps = trajectory_hand_object_collision_flags(
+                torch.as_tensor(q_traj_np, dtype=dtype, device=device),
+                collision_planner=collision_planner,
+            )
+            first_world_collision_step = compute_first_collision_step(world_collision_steps)
+        except Exception as exc:
+            world_diagnostic_error = str(exc)
+            print(f"[saved-example] could not infer world-collision diagnostics: {exc}")
+
+        first_self_collision_step = -1
+        active_self_pair_count = 0
+        self_collision_links: list[str] = []
+        self_diagnostic_error = ""
+        try:
+            first_self_collision_step, active_self_pair_count, self_collision_links = compute_first_self_collision_step(
+                q_traj_np
+            )
+        except Exception as exc:
+            self_diagnostic_error = str(exc)
+            print(f"[saved-example] could not infer self-collision diagnostics: {exc}")
+
+        rejected_self_collision = first_self_collision_step >= 0
+        rejected_world_collision = first_world_collision_step >= 0
+        first_collision_step = first_world_collision_step
+        collision_source = "yaml"
+        if first_self_collision_step >= 0 and (
+            first_collision_step < 0 or first_self_collision_step <= first_collision_step
+        ):
+            first_collision_step = first_self_collision_step
+            collision_source = "self"
+
+        reason_parts = ["saved rejection diagnostics inferred at load time"]
+        if first_collision_step >= 0:
+            reason_parts.append(f"first_collision_step={first_collision_step}")
+            reason_parts.append(f"collision_source={collision_source}")
+        else:
+            reason_parts.append("first_collision_step=unavailable")
+        if rejected_self_collision:
+            links_text = ",".join(self_collision_links) if self_collision_links else "unknown"
+            reason_parts.append(
+                f"self_collision=True active_self_constraints={active_self_pair_count} links={links_text}"
+            )
+        reason_parts.append(f"world_collision={rejected_world_collision}")
+        if world_diagnostic_error:
+            reason_parts.append(f"world_diagnostics_error={world_diagnostic_error}")
+        if self_diagnostic_error:
+            reason_parts.append(f"self_diagnostics_error={self_diagnostic_error}")
+
+        return {
+            "rejected_q_traj": q_traj_np,
+            "rejected_first_collision_step": first_collision_step,
+            "rejected_collision_source": collision_source,
+            "rejected_self_collision": rejected_self_collision,
+            "rejected_world_collision": rejected_world_collision,
+            "rejected_joint_limit_ok": True,
+            "rejected_planner_success": True,
+            "status_reason": " ".join(reason_parts),
+        }
 
     def dump_trajectory_debug_snapshot(
         q_traj: np.ndarray,
@@ -2120,6 +2374,26 @@ def main():
             set_status(f"Status: no saved trajectory is available for grasp {candidate_id}", "#ca8a04")
             return
         clear_candidate_preview_handles()
+        if kind == "before" and not bool(summary.get("traditional_planning_succeeded", True)):
+            rejection_lookup = planning_report_state["comparison_rejection_lookup"]
+            rejection_row = dict(rejection_lookup.get(candidate_id, {}))
+            play_rejected_trajectory_with_diagnostics(
+                np.asarray(q_traj, dtype=np.float32),
+                candidate_id=candidate_id,
+                rejected_first_collision_step=int(rejection_row.get("rejected_first_collision_step", -1)),
+                rejected_collision_source=str(rejection_row.get("rejected_collision_source", "yaml")),
+                rejected_self_collision=bool(rejection_row.get("rejected_self_collision", False)),
+                rejected_world_collision=bool(rejection_row.get("rejected_world_collision", False)),
+                rejected_planner_success=bool(rejection_row.get("rejected_planner_success", True)),
+                rejected_joint_limit_ok=bool(rejection_row.get("rejected_joint_limit_ok", True)),
+                status_reason=str(
+                    rejection_row.get(
+                        "status_reason",
+                        "traditional top-ranked trajectory was rejected, but no saved diagnostic reason exists",
+                    )
+                ),
+            )
+            return
         set_trajectory(np.asarray(q_traj, dtype=np.float32))
         play_trajectory()
         label = "highest ranked before-planning" if kind == "before" else "highest ranked after-planning"
@@ -2284,6 +2558,13 @@ def main():
             )
             before_status_lookup = build_before_status_lookup(entries_to_plan, before_statuses)
             rejected_trajectory_lookup = build_rejected_trajectory_lookup(entries_to_plan, rejected_trajectories)
+            comparison_rejection_lookup = {
+                int(candidate_id): {
+                    **dict(rejected_row),
+                    "status_reason": before_status_lookup.get(int(candidate_id), ""),
+                }
+                for candidate_id, rejected_row in rejected_trajectory_lookup.items()
+            }
 
             report = build_before_after_planning_report(
                 before_entries=entries_to_plan,
@@ -2324,6 +2605,7 @@ def main():
                     ),
                     after_rows=[],
                     traditional_summary=traditional_summary,
+                    comparison_rejection_lookup=comparison_rejection_lookup,
                 )
                 print(
                     report.text
@@ -2363,11 +2645,14 @@ def main():
                 palm_T_world_np=palm_T_world_np,
                 hand_q_np=final_q_batch[:, 7:].detach().cpu().numpy().astype(np.float32),
             )
-            after_planning_comparison_summary = build_after_planning_improvement_summary(
+            after_planning_comparison_summaries = build_after_planning_improvement_summaries(
                 entries_to_plan,
                 success_rates_before_planning,
                 planned_entries,
                 success_rates_after_planning,
+            )
+            after_planning_comparison_summary = (
+                after_planning_comparison_summaries[0] if after_planning_comparison_summaries else None
             )
             report = build_before_after_planning_report(
                 before_entries=entries_to_plan,
@@ -2394,6 +2679,13 @@ def main():
                 int(entry["idx"]): np.asarray(planned_q_traj_np[idx], dtype=np.float32)
                 for idx, entry in enumerate(planned_entries)
             }
+            for candidate_id, rejected_row in rejected_trajectory_lookup.items():
+                rejected_q_traj = rejected_row.get("rejected_q_traj")
+                if rejected_q_traj is not None:
+                    comparison_trajectory_lookup.setdefault(
+                        int(candidate_id),
+                        np.asarray(rejected_q_traj, dtype=np.float32),
+                    )
             comparison_hand_lookup = {
                 int(entry["idx"]): {
                     "before_palm_T_world": np.asarray(entry["palm_T_world"], dtype=np.float32),
@@ -2403,6 +2695,17 @@ def main():
                 }
                 for idx, entry in enumerate(planned_entries)
             }
+            for entry in entries_to_plan:
+                candidate_id = int(entry["idx"])
+                comparison_hand_lookup.setdefault(candidate_id, {})
+                comparison_hand_lookup[candidate_id].setdefault(
+                    "before_palm_T_world",
+                    np.asarray(entry["palm_T_world"], dtype=np.float32),
+                )
+                comparison_hand_lookup[candidate_id].setdefault(
+                    "before_hand_q",
+                    np.asarray(entry["q_preview"], dtype=np.float32),
+                )
             set_planning_report(
                 report.before_html,
                 report.after_html,
@@ -2421,8 +2724,10 @@ def main():
                 ),
                 traditional_summary=traditional_summary,
                 after_planning_comparison_summary=after_planning_comparison_summary,
+                after_planning_comparison_summaries=after_planning_comparison_summaries,
                 comparison_trajectory_lookup=comparison_trajectory_lookup,
                 comparison_hand_lookup=comparison_hand_lookup,
+                comparison_rejection_lookup=comparison_rejection_lookup,
             )
             print(
                 report.text
@@ -2501,10 +2806,53 @@ def main():
             f"<div style='margin:0; padding:0 0 0 10px; color:{color};'>{message}</div>"
         )
 
-    def save_current_example_to_disk(*, evaluated_scenarios: int | None = None) -> None:
-        summary = planning_report_state["after_planning_comparison_summary"]
+    def example_search_thread_is_running() -> bool:
+        existing_thread = example_search_state.get("thread")
+        return isinstance(existing_thread, threading.Thread) and existing_thread.is_alive()
+
+    def refresh_example_navigation_controls() -> None:
+        search_running = example_search_thread_is_running()
+        paths = list(example_search_state.get("example_paths") or [])
+        next_example_index = int(example_search_state.get("next_example_index", 0))
+        has_examples = len(paths) > 0
+        has_started_batch = has_examples and next_example_index > 0
+        has_unseen_examples = has_examples and next_example_index < len(paths)
+
+        gui_show_example.disabled = search_running or not has_examples or has_started_batch
+        gui_show_next_example.disabled = search_running or not has_started_batch or not has_unseen_examples
+        gui_find_example.disabled = search_running or has_unseen_examples
+
+    def prepare_pending_saved_example_batch(*, clear_existing: bool = True) -> None:
+        PENDING_SAVED_EXAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+        if clear_existing:
+            for path in list_saved_example_paths(directory=PENDING_SAVED_EXAMPLES_DIR):
+                path.unlink(missing_ok=True)
+
+    def publish_pending_saved_example_batch() -> list[Path]:
+        pending_paths = complete_saved_example_batch_paths(directory=PENDING_SAVED_EXAMPLES_DIR)
+        if len(pending_paths) != SAVED_EXAMPLE_BATCH_SIZE:
+            raise RuntimeError(
+                f"Pending saved example batch is incomplete: "
+                f"{len(pending_paths)}/{SAVED_EXAMPLE_BATCH_SIZE}"
+            )
+
+        SAVED_EXAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+        for index, pending_path in enumerate(pending_paths):
+            pending_path.replace(saved_example_path(index))
+        return complete_saved_example_batch_paths()
+
+    def save_current_example_to_disk(
+        *,
+        example_index: int,
+        output_dir: Path,
+        summary: dict[str, object] | None = None,
+        evaluated_scenarios: int | None = None,
+    ) -> Path:
+        summary = planning_report_state["after_planning_comparison_summary"] if summary is None else summary
         if not isinstance(summary, dict):
             raise RuntimeError("No strictly-better example is available to save")
+        if not 0 <= int(example_index) < SAVED_EXAMPLE_BATCH_SIZE:
+            raise ValueError(f"Saved example index must be in [0, {SAVED_EXAMPLE_BATCH_SIZE})")
 
         grasp_id = int(summary["grasp_id"])
         grasp_id2 = int(summary["grasp_id2"])
@@ -2517,8 +2865,21 @@ def main():
 
         before_hand = hand_lookup[grasp_id2]
         after_hand = hand_lookup[grasp_id]
+        traditional_planning_succeeded = bool(summary.get("traditional_planning_succeeded", True))
+        rejection_lookup = planning_report_state["comparison_rejection_lookup"]
+        before_rejection = dict(rejection_lookup.get(grasp_id2, {}))
+        before_status_reason = str(before_rejection.get("status_reason", ""))
+        if not before_status_reason:
+            for row in planning_report_state.get("before_rows", []):
+                if int(row.get("candidate_id", -1)) == grasp_id2:
+                    before_status_reason = str(row.get("status_reason", ""))
+                    break
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_path = saved_example_path(example_index, directory=output_dir)
         np.savez_compressed(
-            SAVED_EXAMPLE_PATH,
+            output_path,
+            example_index=np.asarray(int(example_index), dtype=np.int64),
+            example_count=np.asarray(SAVED_EXAMPLE_BATCH_SIZE, dtype=np.int64),
             object_mesh_label=np.asarray(current_object_mesh_label),
             object_mesh_path=np.asarray(str(mesh_path)),
             target_xyz=np.asarray(gui_target_xyz.value, dtype=np.float32),
@@ -2535,6 +2896,34 @@ def main():
                 float(summary["estimated_grasp_success_post_planning_for_the_grasp_id"]),
                 dtype=np.float32,
             ),
+            traditional_planning_succeeded=np.asarray(
+                traditional_planning_succeeded,
+                dtype=np.bool_,
+            ),
+            before_rejected_first_collision_step=np.asarray(
+                int(before_rejection.get("rejected_first_collision_step", -1)),
+                dtype=np.int64,
+            ),
+            before_rejected_collision_source=np.asarray(
+                str(before_rejection.get("rejected_collision_source", "yaml")),
+            ),
+            before_rejected_self_collision=np.asarray(
+                bool(before_rejection.get("rejected_self_collision", False)),
+                dtype=np.bool_,
+            ),
+            before_rejected_world_collision=np.asarray(
+                bool(before_rejection.get("rejected_world_collision", False)),
+                dtype=np.bool_,
+            ),
+            before_rejected_joint_limit_ok=np.asarray(
+                bool(before_rejection.get("rejected_joint_limit_ok", True)),
+                dtype=np.bool_,
+            ),
+            before_rejected_planner_success=np.asarray(
+                bool(before_rejection.get("rejected_planner_success", traditional_planning_succeeded)),
+                dtype=np.bool_,
+            ),
+            before_rejected_status_reason=np.asarray(before_status_reason),
             evaluated_scenarios=np.asarray(
                 -1 if evaluated_scenarios is None else int(evaluated_scenarios),
                 dtype=np.int64,
@@ -2546,13 +2935,20 @@ def main():
             after_palm_T_world=np.asarray(after_hand["after_palm_T_world"], dtype=np.float32),
             after_hand_q=np.asarray(after_hand["after_hand_q"], dtype=np.float32),
         )
-        print(f"[example] saved example to {SAVED_EXAMPLE_PATH}")
+        print(f"[example] saved example {int(example_index) + 1}/{SAVED_EXAMPLE_BATCH_SIZE} to {output_path}")
+        return output_path
 
-    def load_saved_example_from_disk() -> None:
-        if not SAVED_EXAMPLE_PATH.exists():
-            raise FileNotFoundError(f"No saved example found at {SAVED_EXAMPLE_PATH}")
+    def load_saved_example_from_disk(
+        path: Path,
+        *,
+        example_index: int | None = None,
+        total_examples: int | None = None,
+    ) -> None:
+        path = Path(path)
+        if not path.exists():
+            raise FileNotFoundError(f"No saved example found at {path}")
 
-        with np.load(SAVED_EXAMPLE_PATH, allow_pickle=False) as data:
+        with np.load(path, allow_pickle=False) as data:
             saved_label = str(data["object_mesh_label"].item())
             saved_mesh_path = Path(str(data["object_mesh_path"].item())).resolve()
             if saved_label in object_mesh_options_by_label:
@@ -2573,9 +2969,19 @@ def main():
             gui_target_rpy.value = tuple(float(v) for v in np.asarray(data["target_rpy"], dtype=np.float32))
             update_mesh_pose_from_gui()
             reset_robot_state()
+            object_T_world = get_target_pose_from_gui().astype(np.float32)
+            preview_state["object_T_world_np"] = object_T_world
+            sync_motion_planner_world_from_object_pose(object_T_world)
 
             grasp_id = int(data["grasp_id"].item())
             grasp_id2 = int(data["grasp_id2"].item())
+            traditional_planning_succeeded = (
+                bool(data["traditional_planning_succeeded"].item())
+                if "traditional_planning_succeeded" in data.files
+                else True
+            )
+            before_q_traj = np.asarray(data["before_q_traj"], dtype=np.float32).copy()
+            after_q_traj = np.asarray(data["after_q_traj"], dtype=np.float32).copy()
             summary = {
                 "grasp_id": grasp_id,
                 "rank_id": int(data["rank_id"].item()),
@@ -2587,10 +2993,11 @@ def main():
                 "estimated_grasp_success_post_planning_for_the_grasp_id": float(
                     data["estimated_grasp_success_post_planning_for_the_grasp_id"].item()
                 ),
+                "traditional_planning_succeeded": traditional_planning_succeeded,
             }
             comparison_trajectory_lookup = {
-                grasp_id2: np.asarray(data["before_q_traj"], dtype=np.float32),
-                grasp_id: np.asarray(data["after_q_traj"], dtype=np.float32),
+                grasp_id2: before_q_traj,
+                grasp_id: after_q_traj,
             }
             comparison_hand_lookup = {
                 grasp_id2: {
@@ -2602,32 +3009,122 @@ def main():
                     "after_hand_q": np.asarray(data["after_hand_q"], dtype=np.float32),
                 },
             }
+            comparison_rejection_lookup: dict[int, dict[str, object]] = {}
+            if not traditional_planning_succeeded:
+                if "before_rejected_first_collision_step" in data.files:
+                    rejection_row = {
+                        "rejected_q_traj": before_q_traj,
+                        "rejected_first_collision_step": int(
+                            data["before_rejected_first_collision_step"].item()
+                        ),
+                        "rejected_collision_source": (
+                            str(data["before_rejected_collision_source"].item())
+                            if "before_rejected_collision_source" in data.files
+                            else "yaml"
+                        ),
+                        "rejected_self_collision": (
+                            bool(data["before_rejected_self_collision"].item())
+                            if "before_rejected_self_collision" in data.files
+                            else False
+                        ),
+                        "rejected_world_collision": (
+                            bool(data["before_rejected_world_collision"].item())
+                            if "before_rejected_world_collision" in data.files
+                            else False
+                        ),
+                        "rejected_joint_limit_ok": (
+                            bool(data["before_rejected_joint_limit_ok"].item())
+                            if "before_rejected_joint_limit_ok" in data.files
+                            else True
+                        ),
+                        "rejected_planner_success": (
+                            bool(data["before_rejected_planner_success"].item())
+                            if "before_rejected_planner_success" in data.files
+                            else True
+                        ),
+                        "status_reason": (
+                            str(data["before_rejected_status_reason"].item())
+                            if "before_rejected_status_reason" in data.files
+                            else ""
+                        ),
+                    }
+                else:
+                    rejection_row = infer_saved_rejected_trajectory_metadata(before_q_traj)
+                comparison_rejection_lookup[grasp_id2] = rejection_row
             evaluated_scenarios = (
                 int(data["evaluated_scenarios"].item())
                 if "evaluated_scenarios" in data.files
                 else None
             )
 
+        if example_index is not None and total_examples is not None:
+            example_label = f"saved example {int(example_index) + 1}/{int(total_examples)}"
+        else:
+            example_label = "saved example"
         set_planning_report(
-            "<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>Loaded saved example from disk.</div>",
-            "<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>Loaded saved example from disk.</div>",
+            f"<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>Loaded {example_label} from disk.</div>",
+            f"<div style='margin:0; padding:0 0 0 10px; color:#6b7280;'>Loaded {example_label} from disk.</div>",
             after_planning_comparison_summary=summary,
             comparison_trajectory_lookup=comparison_trajectory_lookup,
             comparison_hand_lookup=comparison_hand_lookup,
+            comparison_rejection_lookup=comparison_rejection_lookup,
         )
         if evaluated_scenarios is not None and evaluated_scenarios > 0:
             set_example_search_result(
-                f"Found an example after {evaluated_scenarios} evaluated scenarios.",
+                f"Showing {example_label}. It was found after {evaluated_scenarios} evaluated scenario(s).",
                 "#16a34a",
             )
         else:
-            set_example_search_result("Loaded saved example from disk.", "#16a34a")
-        set_status(f"Status: loaded saved example from {SAVED_EXAMPLE_PATH}", "#16a34a")
+            set_example_search_result(f"Showing {example_label}.", "#16a34a")
+        set_status(f"Status: loaded {example_label} from {path}", "#16a34a")
 
-    def run_find_example_search() -> None:
+    def load_next_saved_example_from_disk() -> None:
+        paths = list(example_search_state.get("example_paths") or [])
+        if not paths:
+            paths = list_preloaded_saved_example_paths()
+            if not paths:
+                saved_count = len(list_saved_example_paths())
+                example_search_state["example_paths"] = []
+                example_search_state["next_example_index"] = 0
+                refresh_example_navigation_controls()
+                raise FileNotFoundError(
+                    f"Expected saved examples in {SAVED_EXAMPLES_DIR} or {LEGACY_SAVED_EXAMPLE_PATH}; "
+                    f"found {saved_count}"
+                )
+            example_search_state["example_paths"] = paths
+            example_search_state["next_example_index"] = 0
+
+        next_example_index = int(example_search_state.get("next_example_index", 0))
+        if next_example_index >= len(paths):
+            refresh_example_navigation_controls()
+            set_example_search_result(
+                f"All {len(paths)} saved example(s) have been shown.",
+                "#16a34a",
+            )
+            return
+
+        load_saved_example_from_disk(
+            paths[next_example_index],
+            example_index=next_example_index,
+            total_examples=len(paths),
+        )
+        example_search_state["next_example_index"] = next_example_index + 1
+        refresh_example_navigation_controls()
+        if int(example_search_state["next_example_index"]) >= len(paths):
+            set_example_search_result(
+                f"Showing saved example {len(paths)}/{len(paths)}. "
+                "All saved examples have been shown; Find a new example is enabled.",
+                "#16a34a",
+            )
+
+    def run_find_example_search(*, clear_pending: bool = True) -> bool:
         attempt = 0
+        saved_count = 0
         try:
-            while True:
+            prepare_pending_saved_example_batch(clear_existing=clear_pending)
+            if not clear_pending:
+                saved_count = len(list_saved_example_paths(directory=PENDING_SAVED_EXAMPLES_DIR))
+            while saved_count < SAVED_EXAMPLE_BATCH_SIZE:
                 attempt += 1
                 reset_robot_state()
                 mesh_label = randomize_object_choice()
@@ -2636,60 +3133,130 @@ def main():
                     f"Status: example search attempt {attempt}: planning {mesh_label}...",
                     "#ca8a04",
                 )
-                set_example_search_result(f"Evaluated {attempt} scenario(s)...", "#ca8a04")
+                set_example_search_result(
+                    f"Saved {saved_count}/{SAVED_EXAMPLE_BATCH_SIZE} examples; "
+                    f"evaluated {attempt} scenario(s)...",
+                    "#ca8a04",
+                )
                 if run_grasp_planning(enable_run_button_when_done=False):
-                    save_current_example_to_disk(evaluated_scenarios=attempt)
+                    summaries = list(planning_report_state.get("after_planning_comparison_summaries") or [])
+                    if not summaries:
+                        summary = planning_report_state.get("after_planning_comparison_summary")
+                        summaries = [summary] if isinstance(summary, dict) else []
+                    for summary in summaries:
+                        if saved_count >= SAVED_EXAMPLE_BATCH_SIZE:
+                            break
+                        save_current_example_to_disk(
+                            example_index=saved_count,
+                            output_dir=PENDING_SAVED_EXAMPLES_DIR,
+                            summary=summary,
+                            evaluated_scenarios=attempt,
+                        )
+                        saved_count += 1
                     set_example_search_result(
-                        f"Found an example after {attempt} evaluated scenarios.",
+                        f"Saved {saved_count}/{SAVED_EXAMPLE_BATCH_SIZE} examples after "
+                        f"{attempt} evaluated scenario(s).",
                         "#16a34a",
                     )
                     set_status(
-                        f"Status: found example after {attempt} attempt(s)",
+                        f"Status: saved example {saved_count}/{SAVED_EXAMPLE_BATCH_SIZE}; continuing search...",
                         "#16a34a",
                     )
-                    break
+                    continue
                 set_status(
                     f"Status: example search attempt {attempt} did not match; trying another random setup...",
                     "#ca8a04",
                 )
+            example_paths = publish_pending_saved_example_batch()
+            example_search_state["example_paths"] = example_paths
+            example_search_state["next_example_index"] = 0
+            set_example_search_result(
+                f"Generated {SAVED_EXAMPLE_BATCH_SIZE} saved examples after {attempt} evaluated scenario(s).",
+                "#16a34a",
+            )
+            set_status(
+                f"Status: generated {SAVED_EXAMPLE_BATCH_SIZE} saved examples; use Show an example to start viewing",
+                "#16a34a",
+            )
+            return True
         except Exception as exc:
             print("Example search failed:", exc)
-            set_example_search_result(f"Example search failed after {attempt} evaluated scenario(s).", "#dc2626")
+            existing_paths = list_preloaded_saved_example_paths()
+            example_search_state["example_paths"] = existing_paths
+            example_search_state["next_example_index"] = 0
+            set_example_search_result(
+                f"Example search failed after {attempt} evaluated scenario(s); "
+                f"saved {saved_count}/{SAVED_EXAMPLE_BATCH_SIZE} examples.",
+                "#dc2626",
+            )
             set_status(f"Status: example search failed: {exc}", "#dc2626")
+            return False
         finally:
-            gui_find_example.disabled = False
-            gui_show_example.disabled = False
             gui_run_ik.disabled = False
             example_search_state["thread"] = None
+            refresh_example_navigation_controls()
 
     @gui_show_example.on_click
     def _(_):
-        existing_thread = example_search_state.get("thread")
-        if isinstance(existing_thread, threading.Thread) and existing_thread.is_alive():
+        if example_search_thread_is_running():
             set_status("Status: wait for the current example search to finish", "#ca8a04")
             return
         try:
-            load_saved_example_from_disk()
+            example_paths = list_preloaded_saved_example_paths()
+            if not example_paths:
+                saved_count = len(list_saved_example_paths())
+                example_search_state["example_paths"] = []
+                example_search_state["next_example_index"] = 0
+                refresh_example_navigation_controls()
+                set_example_search_result(
+                    f"Found {saved_count} saved example(s). "
+                    "Use Find a new example to generate a full batch.",
+                    "#ca8a04",
+                )
+                set_status("Status: no saved example is available", "#ca8a04")
+                return
+            example_search_state["example_paths"] = example_paths
+            example_search_state["next_example_index"] = 0
+            load_next_saved_example_from_disk()
         except Exception as exc:
             print("Loading saved example failed:", exc)
             set_example_search_result(f"Could not load saved example: {exc}", "#dc2626")
             set_status(f"Status: could not load saved example: {exc}", "#dc2626")
+            refresh_example_navigation_controls()
             return
-        gui_find_example.disabled = False
+
+    @gui_show_next_example.on_click
+    def _(_):
+        if example_search_thread_is_running():
+            set_status("Status: wait for the current example search to finish", "#ca8a04")
+            return
+        if int(example_search_state.get("next_example_index", 0)) <= 0:
+            set_status("Status: show an example before showing the next one", "#ca8a04")
+            return
+        try:
+            load_next_saved_example_from_disk()
+        except Exception as exc:
+            print("Loading saved example failed:", exc)
+            set_example_search_result(f"Could not load next saved example: {exc}", "#dc2626")
+            set_status(f"Status: could not load next saved example: {exc}", "#dc2626")
+            refresh_example_navigation_controls()
 
     @gui_find_example.on_click
     def _(_):
-        existing_thread = example_search_state.get("thread")
-        if isinstance(existing_thread, threading.Thread) and existing_thread.is_alive():
+        if example_search_thread_is_running():
             set_status("Status: example search is already running", "#ca8a04")
             return
         if gui_find_example.disabled:
-            set_status("Status: show an example before finding a new one", "#ca8a04")
+            set_status("Status: view all saved examples before finding a new batch", "#ca8a04")
             return
         gui_find_example.disabled = True
         gui_show_example.disabled = True
+        gui_show_next_example.disabled = True
         gui_run_ik.disabled = True
-        set_example_search_result("Evaluated 0 scenario(s)...", "#ca8a04")
+        set_example_search_result(
+            f"Generating {SAVED_EXAMPLE_BATCH_SIZE} saved examples; evaluated 0 scenario(s)...",
+            "#ca8a04",
+        )
         gui_example_comparison_summary.content = ""
         gui_example_before_trajectory.disabled = True
         gui_example_after_trajectory.disabled = True
@@ -2698,7 +3265,18 @@ def main():
         example_search_state["thread"] = search_thread
         search_thread.start()
 
+    refresh_example_navigation_controls()
+    if initial_saved_example_paths:
+        set_example_search_result(
+            f"Preloaded {len(initial_saved_example_paths)} saved example(s). Use Show an example to view.",
+            "#16a34a",
+        )
     randomize_object_pose()
+    warm_up_curobo()
+    if args.generate_saved_examples:
+        if not run_find_example_search(clear_pending=False):
+            raise RuntimeError("Saved example generation failed")
+        return
 
     while True:
         time.sleep(10.0)

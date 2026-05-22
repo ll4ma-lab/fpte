@@ -38,6 +38,7 @@ include = [
 
 [tool.setuptools.package-data]
 ffhnet = ["my_basis.npy"]
+web_vis = ["saved_example.npz", "saved_examples/*.npz"]
 
 [tool.pytest.ini_options]
 testpaths = ["web_vis/tests"]
