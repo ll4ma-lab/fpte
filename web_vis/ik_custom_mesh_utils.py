@@ -11,7 +11,15 @@ import my_config as config
 
 
 OBJECT_MESH_SUFFIXES = frozenset({".dae", ".glb", ".gltf", ".obj", ".ply", ".stl"})
-ENVIRONMENT_NAMES = ("table-low", "table-mid", "table-high", "shelves-1", "shelves-2")
+VERTICAL_SHELVES_ENVIRONMENT_NAME = "vertical-shelves"
+ENVIRONMENT_NAMES = (
+    "table-low",
+    "table-mid",
+    "table-high",
+    "shelves-1",
+    "shelves-2",
+    VERTICAL_SHELVES_ENVIRONMENT_NAME,
+)
 DEFAULT_ENVIRONMENT_NAME = "table-low"
 TABLE_SURFACE_HEIGHTS = {
     "table-low": float(config.OBJECT_TABLE_POSE[2, 3] + config.OBJECT_TABLE_DIM[2] * 0.5),
@@ -20,6 +28,18 @@ TABLE_SURFACE_HEIGHTS = {
 }
 SHELF_DIMS = (0.34, 0.52, 0.035)
 SHELF_LATERAL_CLEARANCE = 0.05
+VERTICAL_SHELF_DIMS = (0.34, 0.34, 0.035)
+VERTICAL_SHELF_CENTER_X = -0.70
+VERTICAL_SHELF_TARGET_X = -0.525
+VERTICAL_SHELF_SURFACE_ZS = (0.60, 1.10)
+VERTICAL_SHELF_WORKSPACE_X_BOUNDS = (
+    VERTICAL_SHELF_TARGET_X - 0.02,
+    VERTICAL_SHELF_TARGET_X + 0.005,
+)
+VERTICAL_SHELF_WORKSPACE_Y_BOUNDS = (-0.06, 0.06)
+VERTICAL_SHELVES_APPROACH_OFFSET = (0.25, 0.0, 0.0)
+VERTICAL_SHELVES_PALM_FRONT_OFFSET = 0.025
+VERTICAL_SHELVES_PALM_Y_LIMIT = 0.18
 SHELF_LAYOUTS = {
     "shelves-1": (
         (-0.75, -0.32, 0.18),
@@ -250,9 +270,21 @@ def _cuboid_at_xy_surface(
     )
 
 
-def _placement_for_cuboid(cuboid: EnvironmentCuboid) -> EnvironmentPlacement:
-    x_bounds, y_bounds = _bounds_for_cuboid(cuboid)
+def _placement_for_cuboid(
+    cuboid: EnvironmentCuboid,
+    *,
+    target_xy: tuple[float, float] | None = None,
+    x_bounds: tuple[float, float] | None = None,
+    y_bounds: tuple[float, float] | None = None,
+) -> EnvironmentPlacement:
+    default_x_bounds, default_y_bounds = _bounds_for_cuboid(cuboid)
+    if x_bounds is None:
+        x_bounds = default_x_bounds
+    if y_bounds is None:
+        y_bounds = default_y_bounds
     x, y, _ = cuboid.xyz
+    if target_xy is not None:
+        x, y = target_xy
     surface_z = float(cuboid.xyz[2] + cuboid.dims[2] * 0.5)
     return EnvironmentPlacement(
         cuboid_name=cuboid.name,
@@ -282,6 +314,39 @@ def build_environment_spec(name: str) -> EnvironmentSpec:
             name=name,
             cuboids=(table,),
             placements=(placement,),
+            target_xyz=placement.target_xyz,
+            workspace_x_bounds=placement.workspace_x_bounds,
+            workspace_y_bounds=placement.workspace_y_bounds,
+            placement_cuboid_name=placement.cuboid_name,
+            placement_surface_z=placement.surface_z,
+        )
+
+    if name == VERTICAL_SHELVES_ENVIRONMENT_NAME:
+        cuboids = tuple(
+            _cuboid_at_xy_surface(
+                name=f"{name}-shelf-{shelf_idx + 1}",
+                x=VERTICAL_SHELF_CENTER_X,
+                y=0.0,
+                surface_z=surface_z,
+                dims=VERTICAL_SHELF_DIMS,
+                color=(74, 111, 128),
+            )
+            for shelf_idx, surface_z in enumerate(VERTICAL_SHELF_SURFACE_ZS)
+        )
+        placements = tuple(
+            _placement_for_cuboid(
+                cuboid,
+                target_xy=(VERTICAL_SHELF_TARGET_X, 0.0),
+                x_bounds=VERTICAL_SHELF_WORKSPACE_X_BOUNDS,
+                y_bounds=VERTICAL_SHELF_WORKSPACE_Y_BOUNDS,
+            )
+            for cuboid in cuboids
+        )
+        placement = placements[0]
+        return EnvironmentSpec(
+            name=name,
+            cuboids=cuboids,
+            placements=placements,
             target_xyz=placement.target_xyz,
             workspace_x_bounds=placement.workspace_x_bounds,
             workspace_y_bounds=placement.workspace_y_bounds,

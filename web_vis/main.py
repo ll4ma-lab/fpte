@@ -77,6 +77,10 @@ from web_vis.ik_custom_mesh_utils import clear_handles
 from web_vis.ik_custom_mesh_utils import DEFAULT_ENVIRONMENT_NAME
 from web_vis.ik_custom_mesh_utils import ENVIRONMENT_NAMES
 from web_vis.ik_custom_mesh_utils import EnvironmentSpec
+from web_vis.ik_custom_mesh_utils import VERTICAL_SHELVES_APPROACH_OFFSET
+from web_vis.ik_custom_mesh_utils import VERTICAL_SHELVES_ENVIRONMENT_NAME
+from web_vis.ik_custom_mesh_utils import VERTICAL_SHELVES_PALM_FRONT_OFFSET
+from web_vis.ik_custom_mesh_utils import VERTICAL_SHELVES_PALM_Y_LIMIT
 from web_vis.ik_custom_mesh_utils import build_environment_spec
 from web_vis.ik_custom_mesh_utils import environment_obstacles_to_planner_kwargs
 from web_vis.ik_custom_mesh_utils import list_object_mesh_paths
@@ -1406,6 +1410,24 @@ def main():
         wxyz = trimesh.transformations.quaternion_from_matrix(transform)
         return np.concatenate([transform[:3, 3], wxyz[[1, 2, 3, 0]]]).astype(np.float32)
 
+    def vertical_shelves_planning_enabled() -> bool:
+        return active_environment().name == VERTICAL_SHELVES_ENVIRONMENT_NAME
+
+    def environment_candidate_mask(palm_T_world: torch.Tensor) -> torch.Tensor:
+        if not vertical_shelves_planning_enabled():
+            return torch.ones((palm_T_world.shape[0],), dtype=torch.bool, device=palm_T_world.device)
+
+        object_xyz = torch.as_tensor(
+            get_target_pose_from_gui()[:3, 3],
+            dtype=palm_T_world.dtype,
+            device=palm_T_world.device,
+        )
+        palm_xyz = palm_T_world[:, :3, 3]
+        return (
+            (palm_xyz[:, 0] > object_xyz[0] + VERTICAL_SHELVES_PALM_FRONT_OFFSET)
+            & (torch.abs(palm_xyz[:, 1] - object_xyz[1]) < VERTICAL_SHELVES_PALM_Y_LIMIT)
+        )
+
     def candidate_entries_in_collision(entries: list[dict[str, object]]) -> np.ndarray:
         if not entries:
             return np.zeros((0,), dtype=bool)
@@ -2022,6 +2044,162 @@ def main():
             seed_cost_penalty_threshold=seed_cost_penalty_threshold,
         )
 
+    def successful_trajectory_mask(success: torch.Tensor, diagnostics: dict[str, torch.Tensor]) -> torch.Tensor:
+        return torch.as_tensor(success).detach().cpu().to(dtype=torch.bool) & safe_trajectory_candidate_mask(
+            diagnostics["position_error"].detach().cpu(),
+            diagnostics["seed_cost"].detach().cpu(),
+            diagnostics["joint_limit_ok"].detach().cpu(),
+            diagnostics["self_collision"].detach().cpu(),
+            diagnostics["world_collision"].detach().cpu(),
+        ).detach().cpu().to(dtype=torch.bool)
+
+    def raw_final_q_from_diagnostics(
+        diagnostics: dict[str, torch.Tensor],
+        fallback_q: torch.Tensor,
+    ) -> torch.Tensor:
+        raw_traj_pos = diagnostics["raw_traj_pos"]
+        raw_traj_lengths = diagnostics["raw_traj_lengths"]
+        final_q = []
+        for row_idx in range(raw_traj_pos.shape[0]):
+            n_steps = int(raw_traj_lengths[row_idx].item())
+            if n_steps > 0:
+                final_q.append(raw_traj_pos[row_idx, n_steps - 1])
+            else:
+                final_q.append(fallback_q[row_idx])
+        return clamp_to_joint_limits(torch.stack(final_q, dim=0).to(device=device, dtype=dtype))
+
+    def concatenate_raw_trajectory(
+        first_diagnostics: dict[str, torch.Tensor],
+        second_diagnostics: dict[str, torch.Tensor],
+        local_idx: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        first_len = int(first_diagnostics["raw_traj_lengths"][local_idx].item())
+        second_len = int(second_diagnostics["raw_traj_lengths"][local_idx].item())
+        first_pos = first_diagnostics["raw_traj_pos"][local_idx, :first_len].detach().cpu()
+        first_vel = first_diagnostics["raw_traj_vel"][local_idx, :first_len].detach().cpu()
+        second_pos = second_diagnostics["raw_traj_pos"][local_idx, :second_len].detach().cpu()
+        second_vel = second_diagnostics["raw_traj_vel"][local_idx, :second_len].detach().cpu()
+
+        if first_pos.shape[0] > 0 and second_pos.shape[0] > 0:
+            second_pos = second_pos[1:]
+            second_vel = second_vel[1:]
+        if first_pos.shape[0] == 0:
+            return second_pos, second_vel
+        if second_pos.shape[0] == 0:
+            return first_pos, first_vel
+        return torch.cat((first_pos, second_pos), dim=0), torch.cat((first_vel, second_vel), dim=0)
+
+    def plan_vertical_shelves_front_approach_chunk(
+        *,
+        start_idx: int,
+        target_preshape_q_chunk: torch.Tensor,
+        target_palm_xyz_xyzw_chunk: torch.Tensor,
+        q_start_chunk: torch.Tensor,
+        direct_outcome,
+    ):
+        approach_offset = torch.as_tensor(
+            VERTICAL_SHELVES_APPROACH_OFFSET,
+            dtype=target_palm_xyz_xyzw_chunk.dtype,
+            device=target_palm_xyz_xyzw_chunk.device,
+        )
+        approach_targets = target_palm_xyz_xyzw_chunk.clone()
+        approach_targets[:, :3] = approach_targets[:, :3] + approach_offset.unsqueeze(0)
+
+        stage1_traj_pos, stage1_traj_vel, stage1_success, stage1_diagnostics = motion_planner.plan_trajectory(
+            target_preshape_q_chunk,
+            approach_targets,
+            q_start_chunk,
+            return_success_flags=True,
+            log_timing=False,
+            return_diagnostics=True,
+        )
+        del stage1_traj_pos, stage1_traj_vel
+
+        q_mid = raw_final_q_from_diagnostics(stage1_diagnostics, q_start_chunk)
+        stage2_traj_pos, stage2_traj_vel, stage2_success, stage2_diagnostics = motion_planner.plan_trajectory(
+            target_preshape_q_chunk,
+            target_palm_xyz_xyzw_chunk,
+            q_mid,
+            return_success_flags=True,
+            log_timing=False,
+            return_diagnostics=True,
+        )
+        del stage2_traj_pos, stage2_traj_vel
+
+        direct_success = direct_outcome.final_success.detach().cpu().to(dtype=torch.bool)
+        stage1_safe = successful_trajectory_mask(stage1_success, stage1_diagnostics)
+        stage2_safe = successful_trajectory_mask(stage2_success, stage2_diagnostics)
+        staged_success = stage1_safe & stage2_safe
+        staged_accept = (~direct_success) & staged_success
+        final_success = direct_success | staged_accept
+
+        diagnostics_cpu = {
+            key: value.detach().cpu().clone()
+            for key, value in direct_outcome.diagnostics_cpu.items()
+        }
+        stage1_cpu = {key: value.detach().cpu() for key, value in stage1_diagnostics.items()}
+        stage2_cpu = {key: value.detach().cpu() for key, value in stage2_diagnostics.items()}
+        if bool(torch.any(staged_accept)):
+            for key in diagnostics_cpu:
+                if key in stage2_cpu:
+                    diagnostics_cpu[key][staged_accept] = stage2_cpu[key][staged_accept]
+            diagnostics_cpu["planner_raw_success"][staged_accept] = (
+                stage1_cpu["planner_raw_success"][staged_accept].to(dtype=torch.bool)
+                & stage2_cpu["planner_raw_success"][staged_accept].to(dtype=torch.bool)
+            )
+            diagnostics_cpu["joint_limit_ok"][staged_accept] = (
+                stage1_cpu["joint_limit_ok"][staged_accept].to(dtype=torch.bool)
+                & stage2_cpu["joint_limit_ok"][staged_accept].to(dtype=torch.bool)
+            )
+            diagnostics_cpu["self_collision"][staged_accept] = (
+                stage1_cpu["self_collision"][staged_accept].to(dtype=torch.bool)
+                | stage2_cpu["self_collision"][staged_accept].to(dtype=torch.bool)
+            )
+
+        selected_world_collision = direct_outcome.selected_world_collision.detach().cpu().clone()
+        selected_world_collision[staged_accept] = False
+
+        accepted_traj_pos = list(direct_outcome.accepted_traj_pos)
+        accepted_traj_vel = list(direct_outcome.accepted_traj_vel)
+        staged_source_indices = torch.nonzero(staged_accept, as_tuple=False).flatten()
+        for local_idx in staged_source_indices.tolist():
+            traj_pos, traj_vel = concatenate_raw_trajectory(stage1_cpu, stage2_cpu, local_idx)
+            accepted_traj_pos.append(traj_pos)
+            accepted_traj_vel.append(traj_vel)
+
+        successful_source_indices = []
+        if direct_outcome.successful_source_indices.numel() > 0:
+            successful_source_indices.append(direct_outcome.successful_source_indices.detach().cpu())
+        if staged_source_indices.numel() > 0:
+            successful_source_indices.append(staged_source_indices + start_idx)
+        source_indices = (
+            torch.cat(successful_source_indices, dim=0)
+            if successful_source_indices
+            else torch.zeros((0,), dtype=torch.long)
+        )
+
+        rejected = []
+        for item in direct_outcome.rejected_trajectories:
+            local_idx = int(item["source_index"]) - start_idx
+            if 0 <= local_idx < final_success.shape[0] and bool(final_success[local_idx].item()):
+                continue
+            rejected.append(item)
+
+        print(
+            "[vertical-shelves] front-approach fallback: "
+            f"direct={int(torch.sum(direct_success).item())}/{direct_success.numel()} "
+            f"staged={int(torch.sum(staged_accept).item())}/{staged_accept.numel()}"
+        )
+        return (
+            diagnostics_cpu,
+            selected_world_collision,
+            final_success,
+            accepted_traj_pos,
+            accepted_traj_vel,
+            source_indices,
+            rejected,
+        )
+
     def plan_trajectories_chunked(
         target_preshape_q: torch.Tensor,
         target_palm_xyz_xyzw: torch.Tensor,
@@ -2059,14 +2237,39 @@ def main():
                 selected_world_collision_steps=selected_world_collision_steps,
                 rejected_collision_source="curobo",
             )
-            diagnostic_chunks.append(chunk_outcome.diagnostics_cpu)
-            world_collision_chunks.append(chunk_outcome.selected_world_collision)
-            success_chunks.append(chunk_outcome.final_success)
-            traj_pos_all.extend(chunk_outcome.accepted_traj_pos)
-            traj_vel_all.extend(chunk_outcome.accepted_traj_vel)
-            rejected_trajectories.extend(chunk_outcome.rejected_trajectories)
-            if chunk_outcome.successful_source_indices.numel() > 0:
-                successful_source_indices.append(chunk_outcome.successful_source_indices)
+            if vertical_shelves_planning_enabled():
+                (
+                    diagnostics_cpu,
+                    selected_world_collision,
+                    final_success,
+                    accepted_traj_pos,
+                    accepted_traj_vel,
+                    source_indices,
+                    rejected,
+                ) = plan_vertical_shelves_front_approach_chunk(
+                    start_idx=start_idx,
+                    target_preshape_q_chunk=target_preshape_q[start_idx:end_idx],
+                    target_palm_xyz_xyzw_chunk=target_palm_xyz_xyzw[start_idx:end_idx],
+                    q_start_chunk=q_start[start_idx:end_idx],
+                    direct_outcome=chunk_outcome,
+                )
+            else:
+                diagnostics_cpu = chunk_outcome.diagnostics_cpu
+                selected_world_collision = chunk_outcome.selected_world_collision
+                final_success = chunk_outcome.final_success
+                accepted_traj_pos = chunk_outcome.accepted_traj_pos
+                accepted_traj_vel = chunk_outcome.accepted_traj_vel
+                source_indices = chunk_outcome.successful_source_indices
+                rejected = chunk_outcome.rejected_trajectories
+
+            diagnostic_chunks.append(diagnostics_cpu)
+            world_collision_chunks.append(selected_world_collision)
+            success_chunks.append(final_success)
+            traj_pos_all.extend(accepted_traj_pos)
+            traj_vel_all.extend(accepted_traj_vel)
+            rejected_trajectories.extend(rejected)
+            if source_indices.numel() > 0:
+                successful_source_indices.append(source_indices)
 
             torch.cuda.empty_cache()
 
@@ -2264,6 +2467,7 @@ def main():
         attempt = 0
         total_checked = 0
         total_collided = 0
+        total_environment_filtered = 0
         while len(free_candidate_entries) < target_collision_free_count:
             if max_sampling_attempts > 0 and attempt >= max_sampling_attempts:
                 break
@@ -2280,10 +2484,12 @@ def main():
             )
 
             collided = collision_validator.hand_env_in_collision_batch(target_preshape_q, poses_rf)
-            free_mask = ~collided.detach().cpu()
+            environment_allowed = environment_candidate_mask(poses_rf).detach().cpu()
+            free_mask = (~collided.detach().cpu()) & environment_allowed
             free_indices = torch.nonzero(free_mask, as_tuple=False).flatten()
             total_checked += int(candidate_sample_count)
             total_collided += int(torch.sum(collided.detach().cpu()).item())
+            total_environment_filtered += int(torch.sum(~environment_allowed).item())
 
             kept_this_attempt = 0
             for output_idx in free_indices.tolist():
@@ -2311,7 +2517,8 @@ def main():
         update_candidate_navigation_controls()
         print(
             f"Collision-free candidate summary: kept={len(free_candidate_entries)} "
-            f"checked={total_checked} collided={total_collided} attempts={attempt}"
+            f"checked={total_checked} collided={total_collided} "
+            f"environment_filtered={total_environment_filtered} attempts={attempt}"
         )
         if len(free_candidate_entries) >= target_collision_free_count:
             set_status(

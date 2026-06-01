@@ -5,6 +5,8 @@ import torch
 
 from web_vis.ik_custom_mesh_utils import ENVIRONMENT_NAMES
 from web_vis.ik_custom_mesh_utils import SHELF_LATERAL_CLEARANCE
+from web_vis.ik_custom_mesh_utils import VERTICAL_SHELF_SURFACE_ZS
+from web_vis.ik_custom_mesh_utils import VERTICAL_SHELVES_ENVIRONMENT_NAME
 from web_vis.ik_custom_mesh_utils import build_environment_spec
 from web_vis.ik_custom_mesh_utils import clear_handles
 from web_vis.ik_custom_mesh_utils import environment_obstacles_to_planner_kwargs
@@ -94,7 +96,14 @@ def test_object_mesh_display_name_prefers_relative_object_mesh_labels(tmp_path) 
 
 
 def test_environment_presets_have_expected_names_and_table_heights() -> None:
-    assert ENVIRONMENT_NAMES == ("table-low", "table-mid", "table-high", "shelves-1", "shelves-2")
+    assert ENVIRONMENT_NAMES == (
+        "table-low",
+        "table-mid",
+        "table-high",
+        "shelves-1",
+        "shelves-2",
+        VERTICAL_SHELVES_ENVIRONMENT_NAME,
+    )
 
     table_low = build_environment_spec("table-low")
     table_mid = build_environment_spec("table-mid")
@@ -139,6 +148,27 @@ def test_shelf_presets_have_expected_counts_and_clearance() -> None:
             second_y_min = second.xyz[1] - second.dims[1] * 0.5
             assert second_y_min - first_y_max >= SHELF_LATERAL_CLEARANCE
         assert environment.target_xyz[2] == environment.placement_surface_z
+
+
+def test_vertical_shelves_use_front_lip_placements_with_vertical_clearance() -> None:
+    environment = build_environment_spec(VERTICAL_SHELVES_ENVIRONMENT_NAME)
+
+    assert len(environment.cuboids) == 2
+    assert len(environment.placements) == 2
+    assert [placement.surface_z for placement in environment.placements] == list(VERTICAL_SHELF_SURFACE_ZS)
+    assert environment.placement_cuboid_name == "vertical-shelves-shelf-1"
+
+    for cuboid, placement in zip(environment.cuboids, environment.placements):
+        front_edge_x = cuboid.xyz[0] + cuboid.dims[0] * 0.5
+        assert placement.workspace_x_bounds[0] >= front_edge_x - 0.02
+        assert placement.workspace_x_bounds[1] <= front_edge_x + 0.02
+        assert placement.workspace_y_bounds == (-0.06, 0.06)
+        assert np.isclose(placement.target_xyz[2], placement.surface_z)
+
+    lower_surface_z = environment.placements[0].surface_z
+    upper_cuboid = environment.cuboids[1]
+    upper_bottom_z = upper_cuboid.xyz[2] - upper_cuboid.dims[2] * 0.5
+    assert upper_bottom_z - lower_surface_z > 0.4
 
 
 def test_environment_obstacles_to_planner_kwargs_exports_all_cuboids() -> None:
