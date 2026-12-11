@@ -19,7 +19,8 @@ COPY . /app
 RUN pip install --upgrade pip setuptools wheel && \
     pip install "cuda-core[cu12]>=0.7" && \
     pip install -e /app/third_party/curobo && \
-    pip install -e /app
+    pip install -e /app && \
+    python /app/download_models.py
 
 EXPOSE 8080
 

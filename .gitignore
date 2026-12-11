@@ -20,6 +20,9 @@ __pycache__/
 *.log
 web_vis/latest_*.npz
 
+# Model checkpoints (download with `python download_models.py`)
+/used_models/
+
 # Package files
 *.jar
 

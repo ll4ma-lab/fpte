@@ -7,7 +7,7 @@ Standalone repo for the FPTE Viser grasp-planning visualizer, extracted so it ca
 - `web_vis/`: the Viser app and its tests.
 - `curobo_content/`: robot configs and URDF/mesh assets kept inside this repo so the CuRobo install itself stays clean.
 - `object_meshes/`: object meshes shown in the app. The current default mesh is `z_up_frame_at_bottom.obj`.
-- `used_models/`: required app checkpoints (`cvae.pt` and `evaluator.pt`).
+- `used_models/`: required app checkpoints (`cvae.pt` and `evaluator.pt`). Not tracked in git; `download_models.py` fetches them from [ll4ma-lab/fpte on Hugging Face](https://huggingface.co/ll4ma-lab/fpte).
 - `third_party/curobo/`: vendored CuRobo source used for reproducible Docker builds.
 - `fpte_paths.py`: the single path map for repo-local models, meshes, CuRobo configs, and URDF assets.
 
@@ -20,12 +20,13 @@ cd FPTE
 python -m pip install --upgrade pip setuptools wheel
 python -m pip install -e third_party/curobo
 python -m pip install -e .
+python download_models.py
 pytest -q
 ```
 
 ## Docker Build
 
-Build the image from the repo root:
+Build the image from the repo root. The build downloads the checkpoints from Hugging Face unless `used_models/` already has them:
 
 ```bash
 cd FPTE

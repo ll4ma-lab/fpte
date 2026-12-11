@@ -9,6 +9,7 @@ description = "Standalone grasp visualization and planning workspace."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "huggingface_hub",
     "numpy",
     "pytest",
     "pyyaml",
@@ -22,7 +23,7 @@ dependencies = [
 
 [tool.setuptools]
 include-package-data = true
-py-modules = ["fpte_paths", "my_config", "my_utils"]
+py-modules = ["download_models", "fpte_paths", "my_config", "my_utils"]
 
 [tool.setuptools.packages.find]
 include = [
